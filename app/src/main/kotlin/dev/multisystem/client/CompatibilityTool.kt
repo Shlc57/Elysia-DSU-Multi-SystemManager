@@ -17,6 +17,7 @@ internal data class CompatibilityPlan(val kernel: String, val target: String, va
 /** Runs the pinned bundled CLI; flashing is a separate explicit-confirmation path. */
 internal class CompatibilityTool(private val context: Context, private val runner: CommandRunner = CommandRunner()) {
     private val imported = File(context.filesDir, "compatibility/dsu-permissive-v0.7.0.sh")
+    private data class Invocation(val backups: String, val script: String)
 
     fun hasVerifiedBundle(): Boolean {
         if (!validBundle(imported)) {
@@ -77,9 +78,42 @@ internal class CompatibilityTool(private val context: Context, private val runne
     }
 
     fun prepare(options: CompatibilityOptions, flash: Boolean): String {
+        val invocation = createInvocation(options, flash)
+        val result = execute(invocation, null)
+        check(result.exitCode == 0 && (!flash || result.output.lineSequence().any { it == "刷入并回读校验成功" })) {
+            if (flash) "刷写或回读校验未完成；不要重启。请检查备份目录：${invocation.backups}\n${result.output}"
+            else "补丁生成未完成；未请求写入分区。可能的备份目录：${invocation.backups}\n${result.output}"
+        }
+        return result.output + if (flash)
+            "\n脚本已按其流程完成刷入和回读校验；管理器未执行重启，请先确认备份与设备恢复方式。"
+        else "\n本次未请求刷写。生成补丁不代表已启用或与厂商 KMI/签名兼容。"
+    }
+
+    fun flash(options: CompatibilityOptions, onProgress: (CompatibilityFlashProgress) -> Unit): CompatibilityFlashResult {
+        val invocation = createInvocation(options, true)
+        val observer = CompatibilityFlashOutput(invocation.backups)
+        onProgress(observer.progress)
+        val result = try {
+            execute(invocation) { line ->
+                val before = observer.progress
+                observer.accept(line)
+                if (observer.progress != before) onProgress(observer.progress)
+            }
+        } catch (e: Exception) {
+            return CompatibilityFlashResult(observer.progress, false,
+                "刷入或回读校验未能确认成功。请勿重启。备份目录：${invocation.backups}\n${e.message.orEmpty()}")
+        }
+        val succeeded = observer.succeeded(result.exitCode)
+        val detail = if (succeeded) result.output +
+            "\n刷入和回读校验已成功；管理器不会自动重启。" else
+            "未能确认刷入和回读校验成功。请勿重启，备份目录：${invocation.backups}\n保留备份并检查以下输出：\n${result.output}"
+        return CompatibilityFlashResult(observer.progress, succeeded, detail)
+    }
+
+    private fun createInvocation(options: CompatibilityOptions, flash: Boolean): Invocation {
         check(hasVerifiedBundle()) { "内置脚本校验失败" }
         val plan = inspect()
-        check(plan.canPrepare) { "需在主系统、匹配的 arm64 GKI、已识别引导槽位且备份空间足够时生成补丁" }
+        check(plan.canPrepare) { "请确认在主系统、受支持的 arm64 GKI、有效 boot/init_boot 分区且备份空间充足后操作" }
         check(!options.avb || !plan.avbEnforce) { "存在 avb_enforce 标记，不能确认 AVB 辅助路径有效；不会自动删除该标记" }
         check(!options.verity || options.avb) { "dm-verity 表辅助依赖 AVB 拦截" }
         val directory = "/data/local/tmp/elysia-dsu-permissive/" + UUID.randomUUID().toString().replace("-", "")
@@ -92,15 +126,14 @@ internal class CompatibilityTool(private val context: Context, private val runne
             "actual=\$(sha256sum \"\$BUNDLE\" | cut -d ' ' -f 1); " +
             "test \"\$actual\" = ${quote(BUNDLE_SHA256)} || { echo ERR_BUNDLE_HASH; exit 8; }; " +
             "TMPDIR=${quote(directory)} $command </dev/null; echo ELYSIA_BACKUPS=${quote(backups)}"
-        val result = FileInputStream(imported).use { runner.rootWithStream(script, it, imported.length(), null) }
-        check(result.exitCode == 0) {
-            if (flash) "刷写或回读校验未完成；不要重启。请检查备份目录：$backups\n${result.output}"
-            else "补丁生成未完成；未请求写入分区。可能的备份目录：$backups\n${result.output}"
-        }
-        return result.output + if (flash)
-            "\n脚本已按其流程完成刷入和回读校验；管理器未执行重启，请先确认备份与设备恢复方式。"
-        else "\n本次未请求刷写。生成补丁不代表已启用或与厂商 KMI/签名兼容。"
+        return Invocation(backups, script)
     }
+
+    private fun execute(invocation: Invocation, onLine: ((String) -> Unit)?): CommandRunner.Result =
+        FileInputStream(imported).use { input ->
+            runner.rootWithStream(invocation.script, input, imported.length(), null,
+                onLine?.let { callback -> CommandRunner.OutputListener { line -> callback(line) } })
+        }
 
     companion object {
         const val BUNDLE_BYTES = 11999539L

@@ -19,11 +19,16 @@ class CommandRunner {
     }
 
     Result root(String... args) throws Exception {
-        return execute(rootCommand(args), null, 2, TimeUnit.MINUTES, null);
+        return execute(rootCommand(args), null, 2, TimeUnit.MINUTES, null, null);
     }
 
     Result rootWithStream(String command, InputStream input, long totalBytes,
                           ProgressListener listener) throws Exception {
+        return rootWithStream(command, input, totalBytes, listener, null);
+    }
+
+    Result rootWithStream(String command, InputStream input, long totalBytes,
+                          ProgressListener listener, OutputListener outputListener) throws Exception {
         ProgressListener scaled = null;
         if (listener != null) {
             long interval = Math.max(1L, totalBytes / 100L);
@@ -35,11 +40,15 @@ class CommandRunner {
                 }
             };
         }
-        return execute(command, input, 60, TimeUnit.MINUTES, scaled);
+        return execute(command, input, 60, TimeUnit.MINUTES, scaled, outputListener);
     }
 
     interface ProgressListener {
         void onProgress(long sentBytes, long totalBytes);
+    }
+
+    interface OutputListener {
+        void onLine(String line);
     }
 
     private static String rootCommand(String... args) {
@@ -52,10 +61,10 @@ class CommandRunner {
     }
 
     private static Result execute(String command, InputStream input, long timeout,
-                                   TimeUnit timeoutUnit, ProgressListener listener) throws Exception {
+                                    TimeUnit timeoutUnit, ProgressListener listener, OutputListener outputListener) throws Exception {
         Process process = new ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true).start();
-        FutureTask<String> reader = new FutureTask<>(() -> readLimited(process.getInputStream()));
+        FutureTask<String> reader = new FutureTask<>(() -> readLimited(process.getInputStream(), outputListener));
         Thread thread = new Thread(reader, "root-command-output");
         thread.setDaemon(true);
         thread.start();
@@ -98,19 +107,34 @@ class CommandRunner {
         }
     }
 
-    private static String readLimited(InputStream input) throws Exception {
+    private static String readLimited(InputStream input, OutputListener listener) throws Exception {
         try (InputStream in = input; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
+            ByteArrayOutputStream line = listener == null ? null : new ByteArrayOutputStream();
             int count;
             boolean truncated = false;
             while ((count = in.read(buffer)) != -1) {
                 if (out.size() < 2 * 1024 * 1024) {
                     int keep = Math.min(count, 2 * 1024 * 1024 - out.size());
                     out.write(buffer, 0, keep);
+                    if (line != null) {
+                        int start = 0;
+                        for (int i = 0; i < keep; i++) {
+                            if (buffer[i] != '\n') continue;
+                            line.write(buffer, start, i - start);
+                            listener.onLine(line.toString(StandardCharsets.UTF_8.name()).trim());
+                            line.reset();
+                            start = i + 1;
+                        }
+                        line.write(buffer, start, keep - start);
+                    }
                     if (keep < count) truncated = true;
                 } else {
                     truncated = true;
                 }
+            }
+            if (!truncated && line != null && line.size() > 0) {
+                listener.onLine(line.toString(StandardCharsets.UTF_8.name()).trim());
             }
             return out.toString(StandardCharsets.UTF_8.name()) + (truncated ? "\n[输出已截断]" : "");
         }

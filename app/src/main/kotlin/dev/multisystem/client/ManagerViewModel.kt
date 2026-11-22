@@ -5,6 +5,8 @@ import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
@@ -39,6 +41,15 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         private set
     var compatibilityMessage by mutableStateOf("")
         private set
+    var compatibilityFlashProgress by mutableStateOf<CompatibilityFlashProgress?>(null)
+        private set
+    var compatibilityFlashResult by mutableStateOf<CompatibilityFlashResult?>(null)
+        private set
+    var compatibilityFlashConfirmationRequested by mutableStateOf(false)
+        private set
+    var compatibilityFlashNotice by mutableStateOf("")
+        private set
+    private val mainHandler = Handler(Looper.getMainLooper())
     var compatibilityOptions by mutableStateOf(CompatibilityOptions())
         private set
     var mode by mutableStateOf(if (prefs.getString("manager_mode", "standard") == "compatibility") ManagerMode.Compatibility else ManagerMode.Standard)
@@ -46,6 +57,12 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
     var themeMode by mutableStateOf(loadTheme())
         private set
     var accent by mutableStateOf(prefs.getInt("accent_color", 0xff2196f3.toInt()))
+        private set
+    var glassBlur by mutableStateOf(prefs.getInt("glass_blur", 88).coerceIn(0, 100))
+        private set
+    var glassRefraction by mutableStateOf(prefs.getInt("glass_refraction", 84).coerceIn(0, 100))
+        private set
+    var glassTransparency by mutableStateOf(prefs.getInt("glass_transparency", 82).coerceIn(0, 100))
         private set
     var snapshot by mutableStateOf<MultiSystemBackend.Snapshot?>(null)
         private set
@@ -123,23 +140,109 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
             finally { operationBusy = false }
         }
     }
-    fun confirmCompatibilityPreparation(flash: Boolean) {
-        if (busy || !verifiedBundle || compatibilityPlan?.canPrepare != true) return
-        if (compatibilityOptions.avb && compatibilityPlan?.avbEnforce == true) {
-            compatibilityMessage = "存在 avb_enforce 标记，不能确认 AVB 辅助路径；不会自动删除标记。"
+    fun requestCompatibilityFlashConfirmation() {
+        val reason = compatibilityFlashBlockReason()
+        if (reason != null) {
+            compatibilityFlashNotice = reason
             return
         }
-        val action = if (flash) "compatibility-flash" else "compatibility-prepare"
-        val summary = "目标：${compatibilityPlan?.partition}\n" +
-            "先完整备份，再修补并校验引导镜像。\n" +
-            "SELinux：${compatibilityOptions.selinux}，AVB：${compatibilityOptions.avb}，表辅助：${compatibilityOptions.verity}\n\n" +
-            (if (flash) "确认后会将补丁写入以上 boot/init_boot 分区，随后回读校验；应用不会重启设备。请确认已有可用恢复途径。"
-            else "本次只生成补丁文件，不写引导分区。")
-        confirmation = Confirmation(if (flash) "备份、修补并刷入？" else "备份并生成引导补丁？",
-            "$summary\n不会改变 Bootloader 的真实锁定状态。", action)
+        compatibilityFlashNotice = "请再次核对目标分区和风险；确认后才会开始写入。"
+        compatibilityFlashConfirmationRequested = true
+    }
+    fun cancelCompatibilityFlashConfirmation() {
+        compatibilityFlashConfirmationRequested = false
+        compatibilityFlashNotice = ""
+    }
+    fun executeCompatibilityFlash() {
+        if (!compatibilityFlashConfirmationRequested) return
+        val reason = compatibilityFlashBlockReason()
+        if (reason != null) {
+            compatibilityFlashConfirmationRequested = false
+            compatibilityFlashNotice = reason
+            return
+        }
+        compatibilityFlashConfirmationRequested = false
+        runCompatibilityFlash()
+    }
+    private fun compatibilityFlashBlockReason(): String? {
+        val plan = compatibilityPlan
+        return when {
+            busy -> "另一个任务正在运行，请等待完成后重试。"
+            mode != ManagerMode.Compatibility -> "请先切换到伪回锁模式。"
+            !verifiedBundle -> "内置脚本尚未通过校验，请重新检查环境。"
+            plan == null -> compatibilityMessage.ifBlank { "环境检查尚未完成，请重新检查环境。" }
+            plan.runningDsu -> "当前正在 DSU 中，请回到主系统后再操作。"
+            plan.target.isEmpty() -> "无法确认当前内核的受支持 KMI 世代。"
+            plan.partition.isEmpty() -> "无法识别当前槽位的 boot/init_boot 分区。"
+            plan.partitionBytes !in 1..CompatibilityPlan.MAX_BOOT_BYTES -> "引导分区大小异常或超过支持范围。"
+            plan.freeBytes <= plan.partitionBytes * 6 + 128L * 1024 * 1024 -> "可用空间不足，无法安全保存备份和临时文件。"
+            compatibilityOptions.avb && plan.avbEnforce -> "检测到 avb_enforce 标记，不能确认 AVB 辅助路径安全；不会自动删除标记。"
+            compatibilityOptions.verity && !compatibilityOptions.avb -> "dm-verity 表辅助依赖 AVB 启动期辅助。"
+            else -> null
+        }
+    }
+    fun resetCompatibilityFlash() {
+        if (busy) return
+        compatibilityFlashProgress = null
+        compatibilityFlashResult = null
+        compatibilityFlashConfirmationRequested = false
+        compatibilityFlashNotice = ""
+        compatibilityMessage = ""
+    }
+
+    private fun runCompatibilityFlash() {
+        if (busy) return
+        val options = compatibilityOptions
+        operationBusy = true
+        compatibilityFlashProgress = CompatibilityFlashProgress()
+        compatibilityFlashResult = null
+        compatibilityFlashNotice = ""
+        compatibilityMessage = "正在复核环境。保持应用前台，不要退出操作页面。"
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    compatibility.flash(options) { progress ->
+                        mainHandler.post {
+                            if (operationBusy) compatibilityFlashProgress = progress
+                        }
+                    }
+                }
+                compatibilityFlashProgress = result.progress
+                compatibilityFlashResult = result
+                compatibilityMessage = result.detail
+                appendLog(result.detail)
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                val detail = e.message.orEmpty()
+                compatibilityFlashResult = CompatibilityFlashResult(
+                    compatibilityFlashProgress ?: CompatibilityFlashProgress(), false, detail)
+                compatibilityMessage = detail
+                appendLog(detail)
+            }
+            finally { operationBusy = false }
+        }
     }
     fun setTheme(value: Int) { themeMode = value; prefs.edit().putInt("theme", value).apply() }
     fun updateAccent(value: Int) { accent = value or 0xff000000.toInt(); prefs.edit().putInt("accent_color", accent).apply() }
+    fun updateGlassBlur(value: Int) {
+        glassBlur = value.coerceIn(0, 100)
+        prefs.edit().putInt("glass_blur", glassBlur).apply()
+    }
+    fun updateGlassRefraction(value: Int) {
+        glassRefraction = value.coerceIn(0, 100)
+        prefs.edit().putInt("glass_refraction", glassRefraction).apply()
+    }
+    fun updateGlassTransparency(value: Int) {
+        glassTransparency = value.coerceIn(0, 100)
+        prefs.edit().putInt("glass_transparency", glassTransparency).apply()
+    }
+    fun resetGlassSettings() {
+        glassBlur = 88
+        glassRefraction = 84
+        glassTransparency = 82
+        prefs.edit().putInt("glass_blur", glassBlur).putInt("glass_refraction", glassRefraction)
+            .putInt("glass_transparency", glassTransparency).apply()
+    }
     fun setSlot(value: String) {
         val accepted = UiInputRules.filterSlot(value)
         slotError = if (value != accepted) "仅允许 1–48 位英文字母、数字和下划线" else ""
@@ -271,22 +374,6 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
             "return" -> operation("回主系统") { backend.disableAndReboot() }
             "delete" -> operation("删除槽位 ${request.slot}") { backend.delete(request.slot) }
             "logs" -> { logs = emptyList(); persistLogs() }
-            "compatibility-prepare", "compatibility-flash" -> {
-                if (busy || mode != ManagerMode.Compatibility) return
-                val options = compatibilityOptions
-                val flash = request.action == "compatibility-flash"
-                operationBusy = true
-                compatibilityMessage = if (flash) "正在备份、修补并刷写；请保持应用前台。"
-                    else "正在备份并生成补丁；不会写入引导分区，请保持应用前台。"
-                viewModelScope.launch {
-                    try {
-                        compatibilityMessage = withContext(Dispatchers.IO) { compatibility.prepare(options, flash) }
-                        appendLog(compatibilityMessage)
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: Exception) { compatibilityMessage = e.message.orEmpty(); appendLog(compatibilityMessage) }
-                    finally { operationBusy = false }
-                }
-            }
         }
     }
 

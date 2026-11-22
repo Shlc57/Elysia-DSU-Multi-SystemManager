@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -18,6 +19,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Slider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.runtime.*
@@ -46,6 +49,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.geometry.Offset
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
@@ -96,6 +100,7 @@ internal sealed interface Page : NavKey {
     @Serializable data object Import : Page
     @Serializable data object Sources : Page
     @Serializable data object CompatibilityGuide : Page
+    @Serializable data object CompatibilityFlash : Page
 }
 
 private val LocalInk = staticCompositionLocalOf { Color.Black }
@@ -115,6 +120,7 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
     val page = stack.last()
     val title = when (page) {
         Page.CompatibilityGuide -> "使用说明"
+        Page.CompatibilityFlash -> "备份并刷入引导分区"
         Page.Theme -> "主题设置"
         Page.About -> "关于"
         Page.Import -> "添加镜像"
@@ -123,7 +129,8 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
     }
     ElysiaTheme(model) {
         val swipe = if (LocalLayoutDirection.current == LayoutDirection.Rtl) NavSwipeDirection.RightToLeft else NavSwipeDirection.LeftToRight
-        AppScaffold(title, page != Page.Main, ::back, if (page == Page.Main) tab else null, { tab = it }) { padding ->
+        AppScaffold(title, page != Page.Main, ::back, if (page == Page.Main) tab else null, { tab = it },
+            model.glassBlur, model.glassRefraction, model.glassTransparency) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 NavDisplay(backStack = stack, modifier = Modifier.fillMaxSize(), onBack = ::back,
                     transition = NavTransitions.MiuixDefault,
@@ -134,18 +141,30 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
                             fadeIn(tween(340)) togetherWith fadeOut(tween(340))
                         }, label = "MainTabs") { selected ->
                             if (selected.first == 0 && selected.second == ManagerMode.Compatibility) {
-                                CompatibilityPage(model, onOpenUrl) { push(Page.CompatibilityGuide) }
+                                 CompatibilityPage(model, { push(Page.CompatibilityGuide) }) {
+                                     model.resetCompatibilityFlash()
+                                     push(Page.CompatibilityFlash)
+                                 }
                             }
                             else if (selected.first == 0) HomePage(model) { push(Page.Import) }
                             else SettingsPage(model, { push(Page.Theme) }, { push(Page.About) })
                         }
                     }
                     entry<Page.Theme>(swipeDismiss = swipe) { ThemePage(model) }
-                    entry<Page.About>(swipeDismiss = swipe) { AboutPage(onOpenUrl, onJoinGroup) { push(Page.Sources) } }
+                    entry<Page.About>(swipeDismiss = swipe) {
+                        AboutPage(onOpenUrl, onJoinGroup, { push(Page.Sources) }, { push(Page.CompatibilityGuide) })
+                    }
                     entry<Page.Import>(swipeDismiss = swipe) { ImportPage(model, onFiles, onFolder) }
                     entry<Page.Sources>(swipeDismiss = swipe) { SourcePage(onOpenUrl) }
                     entry<Page.CompatibilityGuide>(swipeDismiss = swipe) {
                         CompatibilityGuidePage(onOpenUrl)
+                    }
+                    entry<Page.CompatibilityFlash>(swipeDismiss = swipe) {
+                        CompatibilityFlashPage(model) {
+                            model.resetCompatibilityFlash()
+                            while (stack.size > 1) stack.removeAt(stack.lastIndex)
+                            tab = 0
+                        }
                     }
                 }
                 ConfirmationDialog(model)
@@ -192,6 +211,7 @@ private fun ElysiaTheme(model: ManagerViewModel, content: @Composable () -> Unit
 
 @Composable
 private fun AppScaffold(title: String, showBack: Boolean, onBack: () -> Unit, tab: Int?, onTab: (Int) -> Unit,
+                        glassBlur: Int, glassRefraction: Int, glassTransparency: Int,
                         content: @Composable (PaddingValues) -> Unit) {
     val surface = MiuixTheme.colorScheme.surface
     val primary = MiuixTheme.colorScheme.primary
@@ -209,51 +229,58 @@ private fun AppScaffold(title: String, showBack: Boolean, onBack: () -> Unit, ta
                 drawRect(surface)
                 val radius = size.minDimension * 0.44f
                 drawCircle(brush = Brush.radialGradient(
-                    colors = listOf(primary.copy(alpha = if (night) 0.32f else 0.24f),
-                        primary.copy(alpha = if (night) 0.11f else 0.08f), Color.Transparent),
-                    center = Offset(size.width * 0.94f, size.height * 0.10f), radius = radius),
-                    radius = radius, center = Offset(size.width * 0.94f, size.height * 0.10f))
+                    colors = listOf(primary.copy(alpha = if (night) 0.52f else 0.62f),
+                        primary.copy(alpha = if (night) 0.22f else 0.30f), Color.Transparent),
+                    center = Offset(size.width * 0.94f, size.height * 0.10f), radius = radius * 1.24f),
+                    radius = radius * 1.24f, center = Offset(size.width * 0.94f, size.height * 0.10f))
                 drawCircle(brush = Brush.radialGradient(
-                    colors = listOf(tertiary.copy(alpha = if (night) 0.34f else 0.26f),
-                        tertiary.copy(alpha = if (night) 0.12f else 0.09f), Color.Transparent),
-                    center = Offset(size.width * 0.02f, size.height * 0.78f), radius = radius * 0.86f),
-                    radius = radius * 0.86f, center = Offset(size.width * 0.02f, size.height * 0.78f))
+                    colors = listOf(tertiary.copy(alpha = if (night) 0.58f else 0.68f),
+                        tertiary.copy(alpha = if (night) 0.24f else 0.32f), Color.Transparent),
+                    center = Offset(size.width * 0.02f, size.height * 0.78f), radius = radius * 1.08f),
+                    radius = radius * 1.08f, center = Offset(size.width * 0.02f, size.height * 0.78f))
             }
             content(pagePadding)
         }
-        GlassHeader(backdrop, title, showBack, onBack, Modifier.align(Alignment.TopCenter))
-        if (tab != null) GlassNavigationBar(backdrop, tab, onTab, Modifier.align(Alignment.BottomCenter))
+        GlassHeader(backdrop, title, showBack, onBack, glassBlur, glassRefraction, glassTransparency,
+            Modifier.align(Alignment.TopCenter))
+        if (tab != null) GlassNavigationBar(backdrop, tab, onTab, glassBlur, glassRefraction,
+            glassTransparency, Modifier.align(Alignment.BottomCenter))
     }
     }
 }
 
 @Composable
-private fun Modifier.glassSurface(backdrop: Backdrop, shape: Shape, tint: Color): Modifier = drawBackdrop(
+private fun Modifier.glassSurface(backdrop: Backdrop, shape: Shape, tint: Color,
+                                 blurStrength: Int, refraction: Int, transparency: Int): Modifier = drawBackdrop(
     backdrop = backdrop,
     shape = { shape },
     effects = {
         vibrancy()
-        blur(22f.dp.toPx())
-        if (Build.VERSION.SDK_INT >= 33) lens(14f.dp.toPx(), 28f.dp.toPx())
+        if (blurStrength > 0) blur((4f + blurStrength * 0.34f).dp.toPx())
+        if (Build.VERSION.SDK_INT >= 33 && refraction > 0) {
+            lens((6f + refraction * 0.22f).dp.toPx(), (10f + refraction * 0.38f).dp.toPx())
+        }
     },
     onDrawSurface = {
         drawRect(tint)
-        drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.32f),
-            Color.White.copy(alpha = 0.04f), tint.copy(alpha = 0.16f))))
-        drawRect(Color.White.copy(alpha = 0.56f), style = Stroke(width = 1.dp.toPx()))
-        drawLine(Color.White.copy(alpha = 0.40f), Offset(24.dp.toPx(), 1.dp.toPx()),
+        val sheen = 0.12f + transparency * 0.002f
+        drawRect(Brush.verticalGradient(listOf(Color.White.copy(alpha = sheen),
+            Color.White.copy(alpha = 0.025f), tint.copy(alpha = 0.18f))))
+        drawRect(Color.White.copy(alpha = 0.62f), style = Stroke(width = 1.dp.toPx()))
+        drawLine(Color.White.copy(alpha = 0.52f), Offset(24.dp.toPx(), 1.dp.toPx()),
             Offset(size.width - 24.dp.toPx(), 1.dp.toPx()), strokeWidth = 1.dp.toPx())
     }
 )
 
 @Composable
 private fun GlassHeader(backdrop: Backdrop, title: String, showBack: Boolean, onBack: () -> Unit,
+                        blurStrength: Int, refraction: Int, transparency: Int,
                         modifier: Modifier = Modifier) {
     val surface = MiuixTheme.colorScheme.surface
     val night = LocalNight.current
     Row(modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 16.dp, vertical = 6.dp)
         .height(54.dp).glassSurface(backdrop, ContinuousRoundedRectangle(24.dp),
-            surface.copy(alpha = if (night) 0.48f else 0.38f))
+            glassTint(surface, night, transparency), blurStrength, refraction, transparency)
         .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (showBack) {
             MButton(onClick = onBack, modifier = Modifier.size(40.dp).semantics { contentDescription = "返回" },
@@ -268,28 +295,34 @@ private fun GlassHeader(backdrop: Backdrop, title: String, showBack: Boolean, on
 
 @Composable
 private fun GlassNavigationBar(backdrop: Backdrop, tab: Int, onTab: (Int) -> Unit,
+                               blurStrength: Int, refraction: Int, transparency: Int,
                                modifier: Modifier = Modifier) {
     val night = LocalNight.current
     Row(modifier.navigationBarsPadding().padding(bottom = 8.dp).widthIn(max = 232.dp).fillMaxWidth()
         .height(52.dp).glassSurface(backdrop, ContinuousCapsule,
-            MiuixTheme.colorScheme.surface.copy(alpha = if (night) 0.50f else 0.40f))
+            glassTint(MiuixTheme.colorScheme.surface, night, transparency), blurStrength, refraction, transparency)
         .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly) {
         listOf("首页" to R.drawable.ic_nav_home, "设置" to R.drawable.ic_nav_settings)
             .forEachIndexed { index, (label, drawable) ->
                 val selected = tab == index
                 val tint = if (selected) MiuixTheme.colorScheme.primary else MiuixTheme.colorScheme.onSurfaceContainer
-                Column(Modifier.weight(1f).fillMaxHeight().clip(ContinuousCapsule)
-                    .background(if (selected) MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.66f) else Color.Transparent)
-                    .clickable { onTab(index) }, verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    MIcon(imageVector = ImageVector.vectorResource(drawable), contentDescription = label,
-                        modifier = Modifier.size(19.dp), tint = tint)
-                    MText(label, fontSize = 10.sp, color = tint)
+                Box(Modifier.weight(1f).fillMaxHeight().clickable { onTab(index) }, contentAlignment = Alignment.Center) {
+                    Column(Modifier.size(50.dp).clip(CircleShape)
+                        .background(if (selected) MiuixTheme.colorScheme.primaryContainer.copy(alpha = 0.82f) else Color.Transparent),
+                        verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                        MIcon(imageVector = ImageVector.vectorResource(drawable), contentDescription = label,
+                            modifier = Modifier.size(18.dp), tint = tint)
+                        MText(label, fontSize = 9.sp, color = tint)
+                    }
                 }
             }
     }
 }
+
+@Composable
+private fun glassTint(surface: Color, night: Boolean, transparency: Int): Color =
+    surface.copy(alpha = (if (night) 0.78f else 0.74f) - transparency.coerceIn(0, 100) * 0.0058f)
 
 @Composable
 private fun AppText(value: String, size: Int = 14, muted: Boolean = false, bold: Boolean = false,
@@ -313,9 +346,13 @@ private fun AppCard(tone: CardTone = CardTone.Normal, padding: Int = 16, content
         CardTone.Warning -> miuix.onErrorContainer
         else -> miuix.onSurfaceContainer
     }
+    val elevation = if (tone == CardTone.Normal) 5.dp else 3.dp
+    val shadowTint = if (night) Color.Black.copy(alpha = 0.44f) else Color(0xff33425f).copy(alpha = 0.20f)
+    val outlineTint = if (night) Color.White.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.88f)
     CompositionLocalProvider(LocalInk provides ink, LocalMuted provides ink.copy(alpha = 0.7f)) {
         MCard(Modifier.fillMaxWidth()
-            .shadow(if (tone == CardTone.Normal) 1.dp else 0.dp, shape).clip(shape),
+            .shadow(elevation, shape, ambientColor = shadowTint, spotColor = shadowTint)
+            .clip(shape).border(0.7.dp, outlineTint, shape),
             cornerRadius = 20.dp, insideMargin = PaddingValues(padding.dp),
             colors = MCardDefaults.defaultColors(color = container, contentColor = ink)) { content() }
     }
@@ -563,6 +600,31 @@ private fun ThemePage(model: ManagerViewModel) {
                 } else invalid = true
             })
         }
+        AppCard {
+            AppText("液态玻璃", 17, bold = true)
+            AppText("调整顶部栏和底部导航的玻璃强度，拖动后立即预览并自动保存。", 12, muted = true)
+            GlassAdjustment("背景模糊", model.glassBlur, "越高，背景虚化越明显。", model::updateGlassBlur)
+            GlassAdjustment("折射强度", model.glassRefraction,
+                if (Build.VERSION.SDK_INT >= 33) "越高，边缘折射越明显。" else "当前 Android 版本仅显示模糊与高光。",
+                model::updateGlassRefraction, enabled = Build.VERSION.SDK_INT >= 33)
+            GlassAdjustment("透明程度", model.glassTransparency, "越高，表面越通透。", model::updateGlassTransparency)
+            Spacer(Modifier.height(8.dp))
+            AppButton("恢复推荐值", model::resetGlassSettings, primary = false)
+        }
+    }
+}
+
+@Composable
+private fun GlassAdjustment(title: String, value: Int, summary: String, onChange: (Int) -> Unit,
+                            enabled: Boolean = true) {
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            AppText(title, 14, bold = true, modifier = Modifier.weight(1f))
+            AppText("$value%", 12, muted = true)
+        }
+        Slider(value = value.toFloat(), onValueChange = { onChange(it.roundToInt()) },
+            valueRange = 0f..100f, steps = 19, enabled = enabled, modifier = Modifier.fillMaxWidth())
+        AppText(summary, 11, muted = true)
     }
 }
 
@@ -584,7 +646,8 @@ private fun ImportPage(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
 }
 
 @Composable
-private fun AboutPage(onOpenUrl: (String) -> Unit, onJoinGroup: () -> Unit, onSources: () -> Unit) {
+private fun AboutPage(onOpenUrl: (String) -> Unit, onJoinGroup: () -> Unit, onSources: () -> Unit,
+                      onCompatibilityGuide: () -> Unit) {
     ScreenColumn {
         Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Image(painterResource(R.drawable.elysia_icon), "Elysia 图标", Modifier.size(108.dp))
@@ -597,6 +660,11 @@ private fun AboutPage(onOpenUrl: (String) -> Unit, onJoinGroup: () -> Unit, onSo
             PreferenceItem("加入 QQ 群", "", onJoinGroup)
             MDivider(Modifier.padding(horizontal = 16.dp))
             PreferenceItem("开源项目", "", onSources)
+            MDivider(Modifier.padding(horizontal = 16.dp))
+            PreferenceItem("伪回锁辅助脚本说明", "版本、支持范围和分步教程", onCompatibilityGuide)
+            MDivider(Modifier.padding(horizontal = 16.dp))
+            PreferenceItem("DSU-Permissive 上游源码", "官方项目与脚本来源",
+                { onOpenUrl(CompatibilityTool.SOURCE) })
         }
     }
 }
@@ -605,7 +673,7 @@ private fun AboutPage(onOpenUrl: (String) -> Unit, onJoinGroup: () -> Unit, onSo
 private fun ConfirmationDialog(model: ManagerViewModel) {
     val request = model.confirmation
     val dismiss = { model.confirmation = null }
-    val label = when (request?.action) { "switch" -> "切换并重启"; "return" -> "回主系统"; "delete" -> "删除"; "install" -> "安装"; "compatibility-flash" -> "确认刷入"; "compatibility-prepare" -> "仅生成补丁"; "info" -> "知道了"; else -> "确认" }
+    val label = when (request?.action) { "switch" -> "切换并重启"; "return" -> "回主系统"; "delete" -> "删除"; "install" -> "安装"; "info" -> "知道了"; else -> "确认" }
     OverlayDialog(show = request != null, title = request?.title, summary = request?.message, onDismissRequest = dismiss) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppButton("取消", dismiss, primary = false, fullWidth = false, modifier = Modifier.weight(1f))
@@ -615,7 +683,7 @@ private fun ConfirmationDialog(model: ManagerViewModel) {
 }
 
 @Composable
-private fun CompatibilityPage(model: ManagerViewModel, onOpenUrl: (String) -> Unit, onGuide: () -> Unit) {
+private fun CompatibilityPage(model: ManagerViewModel, onGuide: () -> Unit, onFlash: () -> Unit) {
     LaunchedEffect(Unit) {
         snapshotFlow { model.busy }.first { !it }
         model.inspectCompatibility()
@@ -650,14 +718,119 @@ private fun CompatibilityPage(model: ManagerViewModel, onOpenUrl: (String) -> Un
                 onCheckedChange = { model.updateCompatibilityOptions(options.copy(verity = it)) })
         }
         AppText("已内置脚本：DSU-Permissive v0.7.0 · ${if (model.busy) "校验/操作中" else if (model.verifiedBundle) "SHA-256 校验通过" else "不可用"}", 12, muted = true)
-        AppButton("仅备份并生成补丁", { model.confirmCompatibilityPreparation(false) },
-            !model.busy && model.verifiedBundle && plan?.canPrepare == true)
-        AppButton("备份、生成并刷入引导分区…", { model.confirmCompatibilityPreparation(true) },
-            !model.busy && model.verifiedBundle && plan?.canPrepare == true, false)
+        AppButton("备份、生成并刷入引导分区…", onFlash, !model.busy, false)
         if (model.compatibilityMessage.isNotEmpty()) AppCard {
             SelectionContainer { AppText(model.compatibilityMessage, 12) }
         }
-        PreferenceRow("DSU-Permissive 源码与说明", "", { onOpenUrl(CompatibilityTool.SOURCE) })
+    }
+}
+
+@Composable
+private fun CompatibilityFlashPage(model: ManagerViewModel, onComplete: () -> Unit) {
+    val plan = model.compatibilityPlan
+    val options = model.compatibilityOptions
+    val progress = model.compatibilityFlashProgress
+    val result = model.compatibilityFlashResult
+    val canStart = !model.busy && model.verifiedBundle && plan?.canPrepare == true &&
+        !(options.avb && plan.avbEnforce) && (options.avb || !options.verity)
+    val blockReason = when {
+        model.busy -> "操作进行中，请等待当前任务完成。"
+        !model.verifiedBundle -> "内置脚本尚未完成校验或校验失败。请返回环境检查后重试。"
+        plan == null -> model.compatibilityMessage.ifBlank { "环境检查尚未完成。请返回上一页重新检查环境。" }
+        options.avb && plan.avbEnforce -> "检测到 avb_enforce 标记，当前无法确认 AVB 辅助路径安全；不会自动删除标记。"
+        options.verity && !options.avb -> "dm-verity 表辅助依赖 AVB 启动期辅助，请先返回开启 AVB。"
+        plan.runningDsu -> "当前运行在 DSU 中。请返回主系统后再操作。"
+        plan.target.isEmpty() -> "无法确认内核对应的受支持 KMI 世代，已阻止操作。"
+        plan.partition.isEmpty() -> "无法识别当前槽位的 boot/init_boot 分区，已阻止操作。"
+        plan.partitionBytes !in 1..CompatibilityPlan.MAX_BOOT_BYTES -> "分区大小异常或超过支持范围，已阻止操作。"
+        plan.freeBytes <= plan.partitionBytes * 6 + 128L * 1024 * 1024 -> "可用空间不足，无法安全保存备份和临时文件。"
+        else -> null
+    }
+    BackHandler(enabled = model.busy && result == null) { }
+    ScreenColumn {
+        AppCard(CardTone.Warning) {
+            AppText("危险操作：写入 boot/init_boot", 17, bold = true)
+            AppText("将先完整备份目标分区，再生成并校验补丁，随后写入并回读校验。刷写失败或校验未通过时请勿重启。管理器不会自动重启。", 13)
+        }
+        AppCard {
+            AppText("本次目标", 17, bold = true)
+            AppText("内核：${plan?.kernel ?: "未识别"}", 12, muted = true)
+            AppText("KMI：${plan?.target?.ifEmpty { "不支持或无法确认" } ?: "未识别"}", 12, muted = true)
+            AppText("分区：${plan?.partition?.ifEmpty { "未识别" } ?: "未识别"}", 12, muted = true)
+            AppText("设置：SELinux ${if (options.selinux) "开" else "关"} · AVB ${if (options.avb) "开" else "关"} · dm-verity ${if (options.verity) "开" else "关"}", 12, muted = true)
+        }
+        if (progress != null) {
+            AppCard {
+                val phase = progress.phase
+                val steps = CompatibilityFlashPhase.entries
+                AppText(if (result == null) phase.title + "…" else if (result.succeeded) "刷入和回读校验完成" else "操作未完成", 17,
+                    bold = true, color = if (result?.succeeded == true) MiuixTheme.colorScheme.primary else LocalInk.current)
+                Spacer(Modifier.height(8.dp))
+                if (model.busy) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        AppText("等待脚本报告下一阶段；请勿退出或重启。", 12, muted = true)
+                    }
+                }
+                steps.forEachIndexed { index, step ->
+                    val marker = when {
+                        index < phase.ordinal -> "✓"
+                        index == phase.ordinal && result == null -> "●"
+                        result?.succeeded == true -> "✓"
+                        index == phase.ordinal && result != null -> "!"
+                        else -> "○"
+                    }
+                    AppText("$marker  ${step.title}", 13, muted = index > phase.ordinal && result == null,
+                        color = if (index <= phase.ordinal) MiuixTheme.colorScheme.primary else LocalMuted.current)
+                }
+                progress.backupPath?.let { path ->
+                    Spacer(Modifier.height(8.dp))
+                    AppText("原始备份文件", 12, bold = true)
+                    SelectionContainer { AppText(path, 12) }
+                } ?: progress.backupDirectory?.let { AppText("备份目录：$it", 11, muted = true) }
+            }
+        } else if (blockReason != null) {
+            AppCard(CardTone.Warning) {
+                AppText("暂不可执行", 16, bold = true)
+                AppText(blockReason, 13)
+                AppButton("重新检查环境", model::inspectCompatibility, !model.busy, false)
+            }
+        } else if (model.compatibilityFlashConfirmationRequested) {
+            AppCard {
+                AppText("最后确认：写入引导分区", 17, bold = true, color = MaterialTheme.colorScheme.error)
+                AppText("目标分区：${plan?.partition}\n将先备份原分区，再生成并刷入补丁并回读校验。刷写失败或校验未通过时请勿重启。", 13)
+                AppText("请确保已有独立恢复方式。Bootloader 状态不会由此改变。", 12, muted = true)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppButton("取消", model::cancelCompatibilityFlashConfirmation, fullWidth = false,
+                    primary = false, modifier = Modifier.weight(1f))
+                AppButton("确认刷入", model::executeCompatibilityFlash, enabled = canStart,
+                    fullWidth = false, modifier = Modifier.weight(1f))
+            }
+        } else {
+            AppCard {
+                AppText("开始前请确认", 16, bold = true)
+                AppText("设备和分区映射正确；你已有独立恢复方式。点击下方按钮后，会在本页展开最后确认。", 13)
+            }
+            AppButton("开始备份、生成并刷入", model::requestCompatibilityFlashConfirmation, !model.busy)
+        }
+        if (model.compatibilityFlashNotice.isNotBlank() && result == null) {
+            AppCard(CardTone.Warning) {
+                AppText("操作提示", 15, bold = true)
+                AppText(model.compatibilityFlashNotice, 13)
+            }
+        }
+        if (result != null) {
+            AppCard(if (result.succeeded) CardTone.Ready else CardTone.Warning) {
+                AppText(if (result.succeeded) "执行完毕" else "执行未成功", 17, bold = true)
+                if (result.succeeded) {
+                    AppText("请保存下面的原始备份地址。管理器没有重启设备。", 13)
+                    result.progress.backupPath?.let { path -> SelectionContainer { AppText(path, 12, bold = true) } }
+                } else AppText("请勿重启。原始备份目录：${result.progress.backupDirectory ?: "请查看脚本输出"}", 13)
+                SelectionContainer { AppText(result.detail, 11, muted = true) }
+            }
+            AppButton(if (result.succeeded) "完成，返回首页" else "返回首页", onComplete)
+        }
     }
 }
 
@@ -672,9 +845,9 @@ private fun CompatibilityGuidePage(onOpenUrl: (String) -> Unit) {
         GuideStepCard("2", "先准备好恢复办法", "确认你有原始 boot/init_boot 的完整备份，并知道如何通过自己熟悉的 Recovery 或 fastboot 恢复。刷错引导分区可能导致无法启动；不要只依赖本应用里的备份，也不要在没有恢复途径时继续。")
         GuideStepCard("3", "回到环境检查", "返回上一页点“重新检查环境”。看清内核、KMI 世代和引导分区名称；确认当前不是 DSU、目标分区确实属于本机。若提示 avb_enforce，或你不确定这些信息，取消操作并先查设备/上游说明。")
         GuideStepCard("4", "保持保守选项", "SELinux 启动期辅助和 AVB 启动期辅助默认开启；dm-verity 表辅助默认关闭，普通情况下先保持关闭。不要为了“兼容更多机型”而随意开关；修改选项后需要重新生成并刷入对应补丁。")
-        GuideStepCard("5", "先只生成，不写分区", "点“仅备份并生成补丁”。这一步会读取目标引导分区、制作完整备份、生成并验证补丁镜像，但不会写回分区。等操作结果显示成功后，保存结果里给出的备份路径和补丁路径；若失败就停在这里。")
-        GuideStepCard("6", "确认后才刷入", "只有在确认设备、槽位、分区名和恢复方法都正确后，才点“备份、生成并刷入引导分区…”。弹窗会再次显示目标分区和风险；逐项核对，不确定就点取消。确认后脚本会再次备份、生成补丁、刷入并回读校验。")
-        GuideStepCard("7", "根据结果处理", "只有看到“刷入并回读校验成功”才算刷写校验通过。管理器不会自动重启；请先保存备份路径和恢复命令，再按设备自己的 DSU 流程决定下一步。若刷写/回读报错或提示“请勿重启”，不要重启，保留备份并先恢复或寻求设备维护帮助。")
+        GuideStepCard("5", "进入可视化刷入流程", "点击“备份、生成并刷入引导分区…”进入二级页面，核对当前槽位、分区和辅助选项。若页面显示环境不满足，请先解决提示的问题，不要尝试绕过检查。")
+        GuideStepCard("6", "再次确认危险操作", "只有在确认设备、槽位、分区名和恢复方法都正确后，才开始执行。二级页面会展开最后确认卡并显示目标分区和风险；不确定就取消。再次点击“确认刷入”后，脚本才会备份、生成并验证补丁、刷入，再回读校验。")
+        GuideStepCard("7", "保存结果后返回", "只有看到“执行完毕”且刷入/回读阶段成功，才表示校验通过。保存页面显示的原始备份文件完整路径；管理器不会自动重启。若失败或提示“请勿重启”，不要重启，保留备份并先恢复或寻求设备维护帮助。")
         AppCard {
             AppText("当前内置版本", 17, bold = true)
             AppText("DSU-Permissive 0.7.0，与上游最新稳定 Release 的脚本资产 SHA-256 一致。上游支持范围和设备前提可能变化；本管理器不会自动更新脚本。", 13)
