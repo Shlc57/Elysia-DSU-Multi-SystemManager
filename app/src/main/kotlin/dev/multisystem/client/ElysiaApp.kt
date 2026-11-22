@@ -99,7 +99,6 @@ internal sealed interface Page : NavKey {
     @Serializable data object About : Page
     @Serializable data object Import : Page
     @Serializable data object Sources : Page
-    @Serializable data object CompatibilityGuide : Page
     @Serializable data object CompatibilityFlash : Page
 }
 
@@ -119,7 +118,6 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
     SideEffect { onSelectionReady { while (stack.size > 1) stack.removeAt(stack.lastIndex); tab = 0 } }
     val page = stack.last()
     val title = when (page) {
-        Page.CompatibilityGuide -> "使用说明"
         Page.CompatibilityFlash -> "备份并刷入引导分区"
         Page.Theme -> "主题设置"
         Page.About -> "关于"
@@ -142,7 +140,7 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
                             fadeIn(tween(340)) togetherWith fadeOut(tween(340))
                         }, label = "MainTabs") { selected ->
                             if (selected.first == 0 && selected.second == ManagerMode.Compatibility) {
-                                 CompatibilityPage(model, { push(Page.CompatibilityGuide) }) {
+                                 CompatibilityPage(model) {
                                      model.resetCompatibilityFlash()
                                      push(Page.CompatibilityFlash)
                                      model.startCompatibilityFlash()
@@ -154,13 +152,10 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
                     }
                     entry<Page.Theme>(swipeDismiss = swipe) { ThemePage(model) }
                     entry<Page.About>(swipeDismiss = swipe) {
-                        AboutPage(onOpenUrl, onJoinGroup, { push(Page.Sources) }, { push(Page.CompatibilityGuide) })
+                        AboutPage(onOpenUrl, onJoinGroup, { push(Page.Sources) })
                     }
                     entry<Page.Import>(swipeDismiss = swipe) { ImportPage(model, onFiles, onFolder) }
                     entry<Page.Sources>(swipeDismiss = swipe) { SourcePage(onOpenUrl) }
-                    entry<Page.CompatibilityGuide>(swipeDismiss = swipe) {
-                        CompatibilityGuidePage(onOpenUrl)
-                    }
                     entry<Page.CompatibilityFlash>(swipeDismiss = swipe) {
                         CompatibilityFlashPage(model) {
                             model.resetCompatibilityFlash()
@@ -542,11 +537,6 @@ private fun SettingsPage(model: ManagerViewModel, onTheme: () -> Unit, onAbout: 
 }
 
 @Composable
-private fun PreferenceRow(title: String, summary: String, onClick: () -> Unit) {
-    AppCard(padding = 0) { PreferenceItem(title, summary, onClick) }
-}
-
-@Composable
 private fun PreferenceItem(title: String, summary: String, onClick: () -> Unit, icon: Int = R.drawable.ic_nav_settings) {
     val leading: @Composable () -> Unit = {
         MIcon(imageVector = ImageVector.vectorResource(icon), contentDescription = null, modifier = Modifier.size(24.dp), tint = MiuixTheme.colorScheme.primary)
@@ -648,8 +638,7 @@ private fun ImportPage(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
 }
 
 @Composable
-private fun AboutPage(onOpenUrl: (String) -> Unit, onJoinGroup: () -> Unit, onSources: () -> Unit,
-                      onCompatibilityGuide: () -> Unit) {
+private fun AboutPage(onOpenUrl: (String) -> Unit, onJoinGroup: () -> Unit, onSources: () -> Unit) {
     ScreenColumn {
         Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Image(painterResource(R.drawable.elysia_icon), "Elysia 图标", Modifier.size(108.dp))
@@ -663,9 +652,7 @@ private fun AboutPage(onOpenUrl: (String) -> Unit, onJoinGroup: () -> Unit, onSo
             MDivider(Modifier.padding(horizontal = 16.dp))
             PreferenceItem("开源项目", "", onSources)
             MDivider(Modifier.padding(horizontal = 16.dp))
-            PreferenceItem("伪回锁辅助脚本说明", "版本、支持范围和分步教程", onCompatibilityGuide)
-            MDivider(Modifier.padding(horizontal = 16.dp))
-            PreferenceItem("DSU-Permissive 上游源码", "官方项目与脚本来源",
+            PreferenceItem("DSU-Permissive v0.7.0", "用于 DSU 启动辅助；不改变 Bootloader 状态",
                 { onOpenUrl(CompatibilityTool.SOURCE) })
         }
     }
@@ -685,7 +672,7 @@ private fun ConfirmationDialog(model: ManagerViewModel) {
 }
 
 @Composable
-private fun CompatibilityPage(model: ManagerViewModel, onGuide: () -> Unit, onFlash: () -> Unit) {
+private fun CompatibilityPage(model: ManagerViewModel, onFlash: () -> Unit) {
     LaunchedEffect(Unit) {
         snapshotFlow { model.busy }.first { !it }
         model.inspectCompatibility()
@@ -694,10 +681,6 @@ private fun CompatibilityPage(model: ManagerViewModel, onGuide: () -> Unit, onFl
     val options = model.compatibilityOptions
     ScreenColumn {
         HomeModeCard(model)
-        AppCard(CardTone.Warning) {
-            AppText("DSU 启动兼容辅助", 17, bold = true)
-            AppText("脚本修补宿主 boot/init_boot，使 DSU 启动时加载模块。它不会改变 Bootloader 的真实锁定状态；不同设备仍需匹配 KMI、模块签名和启动链。", 13)
-        }
         AppCard {
             AppText("环境检查", 17, bold = true)
             AppText("内核：${plan?.kernel ?: "待检测"}", 12, muted = true)
@@ -707,7 +690,6 @@ private fun CompatibilityPage(model: ManagerViewModel, onGuide: () -> Unit, onFl
             Spacer(Modifier.height(10.dp))
             AppButton("重新检查环境", model::inspectCompatibility, !model.busy, false)
         }
-        PreferenceRow("新手使用教程", "从检查环境到备份、生成补丁与刷入", onGuide)
         AppCard(padding = 0) {
             SwitchPreference(title = "SELinux 启动期辅助", summary = "仅用于 DSU 启动期，不持续拦截 setenforce",
                 checked = options.selinux, enabled = !model.busy,
@@ -720,10 +702,6 @@ private fun CompatibilityPage(model: ManagerViewModel, onGuide: () -> Unit, onFl
                 onCheckedChange = { model.updateCompatibilityOptions(options.copy(verity = it)) })
         }
         AppText("已内置脚本：DSU-Permissive v0.7.0 · ${if (model.busy) "校验/操作中" else if (model.verifiedBundle) "SHA-256 校验通过" else "不可用"}", 12, muted = true)
-        AppCard(CardTone.Warning) {
-            AppText("点击下方按钮将直接写入引导分区", 15, bold = true)
-            AppText("刷错分区可能导致设备无法启动。请先核对上方槽位与分区，并准备独立恢复方式；应用不会自动重启。", 12)
-        }
         AppButton(if (model.busy) "正在检查/执行…" else "备份、生成并刷入引导分区", onFlash, !model.busy)
         if (model.compatibilityMessage.isNotEmpty()) AppCard {
             SelectionContainer { AppText(model.compatibilityMessage, 12) }
@@ -817,38 +795,6 @@ private fun CompatibilityFlashPage(model: ManagerViewModel, onComplete: () -> Un
             }
             AppButton(if (result.succeeded) "完成，返回首页" else "返回首页", onComplete)
         }
-    }
-}
-
-@Composable
-private fun CompatibilityGuidePage(onOpenUrl: (String) -> Unit) {
-    ScreenColumn {
-        AppCard(CardTone.Warning) {
-            AppText("先看这段：它不是真回锁", 17, bold = true)
-            AppText("此模式不会解锁或重新锁定 Bootloader。只有设备启动链本来就允许启动对应的修改后 boot/init_boot，并满足上游要求时，脚本才可能帮助 DSU 启动。它不能替代解锁、签名或设备专属适配。", 13)
-        }
-        GuideStepCard("1", "确认设备条件", "先授予本管理器 Root。上游当前目标是 arm64 GKI，且待修补的宿主引导镜像已由外部启动链允许启动、已按上游要求由 KernelSU LKM 处理；Android 12 通常是 boot.img，Android 13 及以上通常是 init_boot.img。请在主系统操作，不要在 DSU 已运行时修补。出现“不支持 / 未识别 / 正在运行 DSU”就先停止，不要尝试刷入。")
-        GuideStepCard("2", "先准备好恢复办法", "确认你有原始 boot/init_boot 的完整备份，并知道如何通过自己熟悉的 Recovery 或 fastboot 恢复。刷错引导分区可能导致无法启动；不要只依赖本应用里的备份，也不要在没有恢复途径时继续。")
-        GuideStepCard("3", "回到环境检查", "返回上一页点“重新检查环境”。看清内核、KMI 世代和引导分区名称；确认当前不是 DSU、目标分区确实属于本机。若提示 avb_enforce，或你不确定这些信息，取消操作并先查设备/上游说明。")
-        GuideStepCard("4", "保持保守选项", "SELinux 启动期辅助和 AVB 启动期辅助默认开启；dm-verity 表辅助默认关闭，普通情况下先保持关闭。不要为了“兼容更多机型”而随意开关；修改选项后需要重新生成并刷入对应补丁。")
-        GuideStepCard("5", "点击后直接执行", "确认已在主系统、目标槽位和 boot/init_boot 分区正确、脚本校验通过，并且已有独立恢复方式后，点击首页“备份、生成并刷入引导分区”。符合安全条件时会立即开始，不再要求二次确认；不满足条件时会显示阻止原因。")
-        GuideStepCard("6", "查看执行输出", "二级页面只展示检查、备份、修补、刷入和回读校验进度与结果。执行期间保持应用前台，不要退出或重启。")
-        GuideStepCard("7", "保存结果后返回", "只有看到“执行完毕”且刷入/回读阶段成功，才表示校验通过。保存页面显示的原始备份文件完整路径；管理器不会自动重启。若失败或提示“请勿重启”，不要重启，保留备份并先恢复或寻求设备维护帮助。")
-        AppCard {
-            AppText("当前内置版本", 17, bold = true)
-            AppText("DSU-Permissive 0.7.0，与上游最新稳定 Release 的脚本资产 SHA-256 一致。上游支持范围和设备前提可能变化；本管理器不会自动更新脚本。", 13)
-            Spacer(Modifier.height(8.dp))
-            AppButton("打开上游项目与最新说明", { onOpenUrl(CompatibilityTool.SOURCE) }, primary = false)
-        }
-    }
-}
-
-@Composable
-private fun GuideStepCard(number: String, title: String, description: String) {
-    AppCard {
-        AppText("第 $number 步：$title", 16, bold = true, color = MiuixTheme.colorScheme.primary)
-        Spacer(Modifier.height(4.dp))
-        AppText(description, 13)
     }
 }
 
