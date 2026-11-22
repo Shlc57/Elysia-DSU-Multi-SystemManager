@@ -129,7 +129,8 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
     }
     ElysiaTheme(model) {
         val swipe = if (LocalLayoutDirection.current == LayoutDirection.Rtl) NavSwipeDirection.RightToLeft else NavSwipeDirection.LeftToRight
-        AppScaffold(title, page != Page.Main, ::back, if (page == Page.Main) tab else null, { tab = it },
+        AppScaffold(title, page != Page.Main, { if (page != Page.CompatibilityFlash || !model.busy) back() },
+            if (page == Page.Main) tab else null, { tab = it },
             model.glassBlur, model.glassRefraction, model.glassTransparency) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 NavDisplay(backStack = stack, modifier = Modifier.fillMaxSize(), onBack = ::back,
@@ -144,6 +145,7 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit, onFolder: (
                                  CompatibilityPage(model, { push(Page.CompatibilityGuide) }) {
                                      model.resetCompatibilityFlash()
                                      push(Page.CompatibilityFlash)
+                                     model.startCompatibilityFlash()
                                  }
                             }
                             else if (selected.first == 0) HomePage(model) { push(Page.Import) }
@@ -718,7 +720,11 @@ private fun CompatibilityPage(model: ManagerViewModel, onGuide: () -> Unit, onFl
                 onCheckedChange = { model.updateCompatibilityOptions(options.copy(verity = it)) })
         }
         AppText("已内置脚本：DSU-Permissive v0.7.0 · ${if (model.busy) "校验/操作中" else if (model.verifiedBundle) "SHA-256 校验通过" else "不可用"}", 12, muted = true)
-        AppButton("备份、生成并刷入引导分区…", onFlash, !model.busy, false)
+        AppCard(CardTone.Warning) {
+            AppText("点击下方按钮将直接写入引导分区", 15, bold = true)
+            AppText("刷错分区可能导致设备无法启动。请先核对上方槽位与分区，并准备独立恢复方式；应用不会自动重启。", 12)
+        }
+        AppButton(if (model.busy) "正在检查/执行…" else "备份、生成并刷入引导分区", onFlash, !model.busy)
         if (model.compatibilityMessage.isNotEmpty()) AppCard {
             SelectionContainer { AppText(model.compatibilityMessage, 12) }
         }
@@ -731,8 +737,6 @@ private fun CompatibilityFlashPage(model: ManagerViewModel, onComplete: () -> Un
     val options = model.compatibilityOptions
     val progress = model.compatibilityFlashProgress
     val result = model.compatibilityFlashResult
-    val canStart = !model.busy && model.verifiedBundle && plan?.canPrepare == true &&
-        !(options.avb && plan.avbEnforce) && (options.avb || !options.verity)
     val blockReason = when {
         model.busy -> "操作进行中，请等待当前任务完成。"
         !model.verifiedBundle -> "内置脚本尚未完成校验或校验失败。请返回环境检查后重试。"
@@ -793,32 +797,14 @@ private fun CompatibilityFlashPage(model: ManagerViewModel, onComplete: () -> Un
             AppCard(CardTone.Warning) {
                 AppText("暂不可执行", 16, bold = true)
                 AppText(blockReason, 13)
-                AppButton("重新检查环境", model::inspectCompatibility, !model.busy, false)
             }
-        } else if (model.compatibilityFlashConfirmationRequested) {
-            AppCard {
-                AppText("最后确认：写入引导分区", 17, bold = true, color = MaterialTheme.colorScheme.error)
-                AppText("目标分区：${plan?.partition}\n将先备份原分区，再生成并刷入补丁并回读校验。刷写失败或校验未通过时请勿重启。", 13)
-                AppText("请确保已有独立恢复方式。Bootloader 状态不会由此改变。", 12, muted = true)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AppButton("取消", model::cancelCompatibilityFlashConfirmation, fullWidth = false,
-                    primary = false, modifier = Modifier.weight(1f))
-                AppButton("确认刷入", model::executeCompatibilityFlash, enabled = canStart,
-                    fullWidth = false, modifier = Modifier.weight(1f))
-            }
+            AppButton("返回首页", onComplete, primary = false)
         } else {
             AppCard {
-                AppText("开始前请确认", 16, bold = true)
-                AppText("设备和分区映射正确；你已有独立恢复方式。点击下方按钮后，会在本页展开最后确认。", 13)
+                AppText("操作输出", 16, bold = true)
+                AppText("本页只显示备份、生成、刷入和回读校验的执行输出。", 13)
             }
-            AppButton("开始备份、生成并刷入", model::requestCompatibilityFlashConfirmation, !model.busy)
-        }
-        if (model.compatibilityFlashNotice.isNotBlank() && result == null) {
-            AppCard(CardTone.Warning) {
-                AppText("操作提示", 15, bold = true)
-                AppText(model.compatibilityFlashNotice, 13)
-            }
+            AppButton("返回首页", onComplete, primary = false)
         }
         if (result != null) {
             AppCard(if (result.succeeded) CardTone.Ready else CardTone.Warning) {
@@ -845,8 +831,8 @@ private fun CompatibilityGuidePage(onOpenUrl: (String) -> Unit) {
         GuideStepCard("2", "先准备好恢复办法", "确认你有原始 boot/init_boot 的完整备份，并知道如何通过自己熟悉的 Recovery 或 fastboot 恢复。刷错引导分区可能导致无法启动；不要只依赖本应用里的备份，也不要在没有恢复途径时继续。")
         GuideStepCard("3", "回到环境检查", "返回上一页点“重新检查环境”。看清内核、KMI 世代和引导分区名称；确认当前不是 DSU、目标分区确实属于本机。若提示 avb_enforce，或你不确定这些信息，取消操作并先查设备/上游说明。")
         GuideStepCard("4", "保持保守选项", "SELinux 启动期辅助和 AVB 启动期辅助默认开启；dm-verity 表辅助默认关闭，普通情况下先保持关闭。不要为了“兼容更多机型”而随意开关；修改选项后需要重新生成并刷入对应补丁。")
-        GuideStepCard("5", "进入可视化刷入流程", "点击“备份、生成并刷入引导分区…”进入二级页面，核对当前槽位、分区和辅助选项。若页面显示环境不满足，请先解决提示的问题，不要尝试绕过检查。")
-        GuideStepCard("6", "再次确认危险操作", "只有在确认设备、槽位、分区名和恢复方法都正确后，才开始执行。二级页面会展开最后确认卡并显示目标分区和风险；不确定就取消。再次点击“确认刷入”后，脚本才会备份、生成并验证补丁、刷入，再回读校验。")
+        GuideStepCard("5", "点击后直接执行", "确认已在主系统、目标槽位和 boot/init_boot 分区正确、脚本校验通过，并且已有独立恢复方式后，点击首页“备份、生成并刷入引导分区”。符合安全条件时会立即开始，不再要求二次确认；不满足条件时会显示阻止原因。")
+        GuideStepCard("6", "查看执行输出", "二级页面只展示检查、备份、修补、刷入和回读校验进度与结果。执行期间保持应用前台，不要退出或重启。")
         GuideStepCard("7", "保存结果后返回", "只有看到“执行完毕”且刷入/回读阶段成功，才表示校验通过。保存页面显示的原始备份文件完整路径；管理器不会自动重启。若失败或提示“请勿重启”，不要重启，保留备份并先恢复或寻求设备维护帮助。")
         AppCard {
             AppText("当前内置版本", 17, bold = true)

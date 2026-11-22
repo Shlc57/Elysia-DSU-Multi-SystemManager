@@ -45,10 +45,6 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         private set
     var compatibilityFlashResult by mutableStateOf<CompatibilityFlashResult?>(null)
         private set
-    var compatibilityFlashConfirmationRequested by mutableStateOf(false)
-        private set
-    var compatibilityFlashNotice by mutableStateOf("")
-        private set
     private val mainHandler = Handler(Looper.getMainLooper())
     var compatibilityOptions by mutableStateOf(CompatibilityOptions())
         private set
@@ -140,28 +136,15 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
             finally { operationBusy = false }
         }
     }
-    fun requestCompatibilityFlashConfirmation() {
+    fun startCompatibilityFlash() {
+        if (busy) return
         val reason = compatibilityFlashBlockReason()
         if (reason != null) {
-            compatibilityFlashNotice = reason
+            val progress = CompatibilityFlashProgress()
+            compatibilityFlashProgress = progress
+            compatibilityFlashResult = CompatibilityFlashResult(progress, false, reason)
             return
         }
-        compatibilityFlashNotice = "请再次核对目标分区和风险；确认后才会开始写入。"
-        compatibilityFlashConfirmationRequested = true
-    }
-    fun cancelCompatibilityFlashConfirmation() {
-        compatibilityFlashConfirmationRequested = false
-        compatibilityFlashNotice = ""
-    }
-    fun executeCompatibilityFlash() {
-        if (!compatibilityFlashConfirmationRequested) return
-        val reason = compatibilityFlashBlockReason()
-        if (reason != null) {
-            compatibilityFlashConfirmationRequested = false
-            compatibilityFlashNotice = reason
-            return
-        }
-        compatibilityFlashConfirmationRequested = false
         runCompatibilityFlash()
     }
     private fun compatibilityFlashBlockReason(): String? {
@@ -185,8 +168,6 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         if (busy) return
         compatibilityFlashProgress = null
         compatibilityFlashResult = null
-        compatibilityFlashConfirmationRequested = false
-        compatibilityFlashNotice = ""
         compatibilityMessage = ""
     }
 
@@ -196,7 +177,6 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         operationBusy = true
         compatibilityFlashProgress = CompatibilityFlashProgress()
         compatibilityFlashResult = null
-        compatibilityFlashNotice = ""
         compatibilityMessage = "正在复核环境。保持应用前台，不要退出操作页面。"
         viewModelScope.launch {
             try {
