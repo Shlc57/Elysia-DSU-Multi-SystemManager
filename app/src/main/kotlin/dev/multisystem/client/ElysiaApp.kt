@@ -185,7 +185,8 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit,
             animationSpec = tween(GLASS_TWEEN, easing = FastOutSlowInEasing), label = "MainUnderlayBlur")
         AppScaffold(title, page != Page.Main, { if (page != Page.CompatibilityFlash || !model.busy) back() },
             if (page == Page.Main) tab else null, { tab = it },
-            model.glassBlur, model.glassRefraction, model.glassTransparency, model.backgroundUri) { padding, backgroundImage ->
+            model.glassBlur, model.glassRefraction, model.glassTransparency, model.backgroundUri,
+            overlay = { ConfirmationDialog(model) }) { padding, backgroundImage ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
                 NavDisplay(backStack = stack, modifier = Modifier.fillMaxSize(), onBack = ::back,
                     transition = NavTransitions.MiuixDefault,
@@ -240,7 +241,6 @@ internal fun ElysiaApp(model: ManagerViewModel, onFiles: () -> Unit,
                         }
                     }
                 }
-                ConfirmationDialog(model)
             }
         }
     }
@@ -339,8 +339,9 @@ private fun withLuminance(color: Color, target: Float): Color {
 
 @Composable
 private fun AppScaffold(title: String, showBack: Boolean, onBack: () -> Unit, tab: Int?, onTab: (Int) -> Unit,
-                        glassBlur: Int, glassRefraction: Int, glassTransparency: Int, backgroundUri: String?,
-                         content: @Composable (PaddingValues, ImageBitmap?) -> Unit) {
+                         glassBlur: Int, glassRefraction: Int, glassTransparency: Int, backgroundUri: String?,
+                         overlay: @Composable () -> Unit,
+                          content: @Composable (PaddingValues, ImageBitmap?) -> Unit) {
     val context = LocalContext.current
     val backgroundImage by produceState<ImageBitmap?>(initialValue = null, key1 = backgroundUri) {
         value = withContext(Dispatchers.IO) { decodeBackgroundImage(context, backgroundUri) }
@@ -375,6 +376,9 @@ private fun AppScaffold(title: String, showBack: Boolean, onBack: () -> Unit, ta
             modifier = Modifier.align(Alignment.BottomCenter)) {
             GlassNavigationBar(chrome, lastTab, onTab, glassBlur, glassRefraction, glassTransparency)
         }
+        // Dialog glass samples chrome. Keep the whole overlay (including its scrim and buttons) outside
+        // that recording, or the RenderNode graph contains itself and crashes RenderThread on dialog open.
+        overlay()
     }
     }
 }
