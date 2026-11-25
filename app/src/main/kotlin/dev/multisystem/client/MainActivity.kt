@@ -21,10 +21,10 @@ class MainActivity : ComponentActivity() {
             selectionReady()
         }
     }
-    private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+    private val background = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             persistPermission(uri)
-            model.scanFolder(uri) { selectionReady() }
+            model.setBackground(uri)
         }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -32,8 +32,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             ElysiaApp(model, onFiles = { if (model.validateSelection()) files.launch(arrayOf("*/*")) },
-                onFolder = { if (model.validateSelection()) folder.launch(null) },
-                onSelectionReady = { selectionReady = it }, onOpenUrl = ::openUrl, onJoinGroup = ::joinGroup)
+                onSelectionReady = { selectionReady = it }, onOpenUrl = ::openUrl, onJoinGroup = ::joinGroup,
+                onPickBackground = { background.launch(arrayOf("image/*")) })
         }
     }
     override fun onStart() {

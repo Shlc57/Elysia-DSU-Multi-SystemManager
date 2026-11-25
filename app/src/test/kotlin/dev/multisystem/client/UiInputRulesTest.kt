@@ -4,10 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UiInputRulesTest {
-    @Test fun slotAcceptsOnlyAscii() {
+    @Test fun slotAcceptsChineseAndSafeUnicodeNames() {
         assertEquals("A0_b", UiInputRules.filterSlot("A0_b"))
-        assertEquals("abc", UiInputRules.filterSlot("a中文b- c"))
+        assertEquals("a中文bc", UiInputRules.filterSlot("a中文b- c"))
+        assertEquals("测试_系统12", UiInputRules.filterSlot("测试_系统12"))
         assertEquals(48, UiInputRules.filterSlot("a".repeat(60)).length)
+        assertEquals(48, UiInputRules.filterSlot("中".repeat(60)).codePointCount(0, UiInputRules.filterSlot("中".repeat(60)).length))
     }
     @Test fun userdataRejectsInvalidOrUnsafeSizes() {
         listOf("", "NaN", "Infinity", "-1", "0", "0.99", "64.1", "中文").forEach {

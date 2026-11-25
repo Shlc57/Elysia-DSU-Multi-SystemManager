@@ -1,9 +1,20 @@
 package dev.multisystem.client
 
 internal object UiInputRules {
-    fun filterSlot(value: String): String = value.filter {
-        it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_'
-    }.take(48)
+    fun filterSlot(value: String): String = buildString {
+        var count = 0
+        value.codePoints().forEach { codePoint ->
+            val type = Character.getType(codePoint)
+            val allowed = Character.isLetterOrDigit(codePoint) || codePoint == '_'.code ||
+                type == Character.NON_SPACING_MARK.toInt() ||
+                type == Character.COMBINING_SPACING_MARK.toInt() ||
+                type == Character.ENCLOSING_MARK.toInt()
+            if (allowed && count < 48) {
+                appendCodePoint(codePoint)
+                count++
+            }
+        }
+    }
 
     fun userdataBytes(value: String): Long? {
         val size = value.toDoubleOrNull() ?: return null

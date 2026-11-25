@@ -61,7 +61,7 @@ Appteka 上有名为 **Multi-Dsu** 的 APK 页面，标注 2026-10-15 更新，�
 
 ## DSU 镜像安装范围
 
-本应用可以把兼容的 GSI/ROM 分区镜像安装到新的命名 DSU 槽，不会把镜像刷写到设备的物理 system/vendor 分区。当前导入器支持单个 `system.img`（也识别发行版命名的 GSI 镜像）、按分区命名的多分区 ZIP/文件夹、可解析的 `super.img`，以及 sparse 与 `.gz` 输入；只写入白名单中的 `system`、`system_ext`、`product`、`vendor`、`odm`、`vendor_dlkm`、`system_dlkm`、`mi_ext`。`payload.bin`、整包 OTA、`boot`、`vendor_boot`、`vbmeta`、`recovery` 和 `userdata` 不是可安装输入。
+本应用可以把兼容的 GSI/ROM 分区镜像安装到新的命名 DSU 槽，不会把镜像刷写到设备的物理 system/vendor 分区。当前导入器支持单个 `system.img`（也识别发行版命名的 GSI 镜像）、按分区命名的多分区 ZIP、可解析的 `super.img`，以及 sparse 与 `.gz` 输入；只写入白名单中的 `system`、`system_ext`、`product`、`vendor`、`odm`、`vendor_dlkm`、`system_dlkm`、`mi_ext`。`payload.bin`、整包 OTA、`boot`、`vendor_boot`、`vbmeta`、`recovery` 和 `userdata` 不是可安装输入。
 
 AOSP/LineageOS `gsi_tool install` 从标准输入读取一个分区镜像，默认安装 `system` 并创建独立 userdata，也允许通过 `--partition-name` 写入其他 DSU 分区；`--install-dir` 选择命名槽目录，`--no-reboot` 禁止工具自动重启。工具会拒绝在正在运行的 GSI 内安装，因此本应用要求先回主系统。安装成功只证明镜像写入与槽元数据完成，不保证 GSI 与目标设备的 vendor、内核、ABI、AVB 或 SELinux 兼容；启动需单独确认。
 

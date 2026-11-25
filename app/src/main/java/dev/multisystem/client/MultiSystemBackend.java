@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
 
 /** Root DSU backend using gsi_tool's named install directories. */
 final class MultiSystemBackend {
-    private static final Pattern SLOT_ID = Pattern.compile("[A-Za-z0-9_]{1,48}");
+    private static final Pattern SLOT_ID = Pattern.compile("[\\p{L}\\p{M}\\p{N}_]{1,48}");
     private static final Pattern SLOT_LINE = Pattern.compile("^\\[\\d+\\]\\s+(.+)$");
     private static final Pattern PARTITION_NAME = Pattern.compile("[a-z][a-z0-9_]{0,31}");
     private static final String DATA_ROOT = "/data/gsi/dsu";
@@ -371,6 +371,91 @@ final class MultiSystemBackend {
         return requireSuccess(runner.root("sh", "-c", script));
     }
 
+    String rename(String oldSlot, String newSlot) throws Exception {
+        requireSlotId(oldSlot);
+        requireSlotId(newSlot);
+        if (oldSlot.equals(newSlot)) throw new IllegalArgumentException("新名称与当前名称相同。");
+
+        Snapshot current = load();
+        ensureReady(current);
+        if (current.runningDsu) throw new IllegalStateException("请先回到主系统，再重命名 DSU 槽位。");
+        SystemSlot target = findSlot(current, oldSlot);
+        if (target == null) throw new IllegalStateException("该 DSU 槽位不存在。");
+        if (target.active || oldSlot.equals(current.runningSlot)) {
+            throw new IllegalStateException("不能重命名当前正在运行的系统。");
+        }
+        if ("INSTALL_INCOMPLETE".equals(target.state)) {
+            throw new IllegalStateException("该槽位标记为安装未完成，请先检查或删除未完成槽位，再重命名。");
+        }
+        if (findSlot(current, newSlot) != null) throw new IllegalStateException("目标名称已被其他 DSU 槽位使用。");
+
+        String output = requireSuccess(runner.root("sh", "-c", buildRenameScript(oldSlot, newSlot)));
+        Snapshot renamed = load();
+        if (findSlot(renamed, oldSlot) != null || findSlot(renamed, newSlot) == null) {
+            throw new IllegalStateException("槽位目录已迁移，但 gsi_tool status 未能确认新名称；请检查设备端槽位状态。");
+        }
+        if (target.selected && !findSlot(renamed, newSlot).selected) {
+            throw new IllegalStateException("槽位已改名，但设备端未保留其下次启动选择状态；请检查 gsi_tool status。");
+        }
+        return output;
+    }
+
+    static String buildRenameScript(String oldSlot, String newSlot) {
+        requireSlotId(oldSlot);
+        requireSlotId(newSlot);
+        if (oldSlot.equals(newSlot)) throw new IllegalArgumentException("新名称与当前名称相同。");
+
+        String oldValue = CommandRunner.quote(oldSlot);
+        String newValue = CommandRunner.quote(newSlot);
+        return "D=" + CommandRunner.quote(DATA_ROOT) + "; M=" + CommandRunner.quote(META_ROOT)
+                + "; K='/metadata/vold/metadata_encryption/dsu'; OLD=" + oldValue + "; NEW=" + newValue + "; "
+                + "fail() { echo \"$1\"; exit \"$2\"; }; "
+                + "[ -d \"$D/$OLD\" ] && [ ! -L \"$D/$OLD\" ] || fail ERR_NO_DATA 10; "
+                + "[ -d \"$M/$OLD\" ] && [ ! -L \"$M/$OLD\" ] || fail ERR_NO_METADATA 11; "
+                + "[ ! -L \"$K\" ] || fail ERR_ENCRYPTION_ROOT 9; "
+                + "if [ -e \"$D/$NEW\" ] || [ -L \"$D/$NEW\" ]; then fail ERR_TARGET_DATA 12; fi; "
+                + "if [ -e \"$M/$NEW\" ] || [ -L \"$M/$NEW\" ]; then fail ERR_TARGET_META 13; fi; "
+                + "if [ -e \"$K/$NEW\" ] || [ -L \"$K/$NEW\" ]; then fail ERR_TARGET_ENCRYPTION 14; fi; "
+                + "[ -f \"$M/$OLD/install_dir\" ] && [ ! -L \"$M/$OLD/install_dir\" ] || fail ERR_INSTALL_DIR 15; "
+                + "old_install=$(cat \"$M/$OLD/install_dir\" 2>/dev/null) || fail ERR_INSTALL_DIR 15; "
+                + "case \"$old_install\" in \"$D/$OLD\"|\"$D/$OLD/\") ;; *) fail ERR_INSTALL_DIR_PATH 16 ;; esac; "
+                + "[ ! -L \"$M/active\" ] || fail ERR_ACTIVE_LINK 15; "
+                + "has_enc_file=0; old_enc=; "
+                + "if [ -e \"$M/$OLD/metadata_encryption_dir\" ] || [ -L \"$M/$OLD/metadata_encryption_dir\" ]; then "
+                + "[ -f \"$M/$OLD/metadata_encryption_dir\" ] && [ ! -L \"$M/$OLD/metadata_encryption_dir\" ] || fail ERR_ENCRYPTION_METADATA 17; "
+                + "old_enc=$(cat \"$M/$OLD/metadata_encryption_dir\") || fail ERR_ENCRYPTION_METADATA 17; "
+                + "case \"$old_enc\" in \"$K/$OLD\"|\"$K/$OLD/\") has_enc_file=1 ;; *) fail ERR_ENCRYPTION_PATH 18 ;; esac; fi; "
+                + "has_enc_dir=0; if [ -e \"$K/$OLD\" ] || [ -L \"$K/$OLD\" ]; then "
+                + "[ -d \"$K/$OLD\" ] && [ ! -L \"$K/$OLD\" ] || fail ERR_ENCRYPTION_DIR 19; has_enc_dir=1; fi; "
+                + "old_active=$(cat \"$M/active\" 2>/dev/null); "
+                + "moved_data=0; moved_meta=0; moved_enc=0; changed_install=0; changed_enc=0; changed_active=0; "
+                + "rollback() { rollback_error=0; "
+                + "if [ \"$changed_active\" = 1 ]; then printf '%s\\n' \"$old_active\" > \"$M/active\" || rollback_error=1; fi; "
+                + "if [ \"$changed_enc\" = 1 ]; then printf '%s\\n' \"$old_enc\" > \"$M/$NEW/metadata_encryption_dir\" || rollback_error=1; fi; "
+                + "if [ \"$changed_install\" = 1 ]; then printf '%s\\n' \"$old_install\" > \"$M/$NEW/install_dir\" || rollback_error=1; fi; "
+                + "if [ \"$moved_enc\" = 1 ]; then mv \"$K/$NEW\" \"$K/$OLD\" || rollback_error=1; fi; "
+                + "if [ \"$moved_meta\" = 1 ]; then mv \"$M/$NEW\" \"$M/$OLD\" || rollback_error=1; fi; "
+                + "if [ \"$moved_data\" = 1 ]; then mv \"$D/$NEW\" \"$D/$OLD\" || rollback_error=1; fi; "
+                + "return \"$rollback_error\"; }; "
+                + "abort() { reason=$1; code=$2; if ! rollback; then echo ERR_ROLLBACK_INCOMPLETE; fi; fail \"$reason\" \"$code\"; }; "
+                + "mv \"$D/$OLD\" \"$D/$NEW\" || fail ERR_MV_DATA 20; moved_data=1; "
+                + "if ! mv \"$M/$OLD\" \"$M/$NEW\"; then abort ERR_MV_METADATA 21; fi; moved_meta=1; "
+                + "if [ \"$has_enc_dir\" = 1 ]; then "
+                + "if ! mv \"$K/$OLD\" \"$K/$NEW\"; then abort ERR_MV_ENCRYPTION 22; fi; moved_enc=1; fi; "
+                + "case \"$old_install\" in */) new_install=\"$D/$NEW/\" ;; *) new_install=\"$D/$NEW\" ;; esac; "
+                + "changed_install=1; if ! printf '%s\\n' \"$new_install\" > \"$M/$NEW/install_dir\"; then abort ERR_WRITE_INSTALL_DIR 23; fi; "
+                + "if [ \"$has_enc_file\" = 1 ]; then "
+                + "case \"$old_enc\" in */) new_enc=\"$K/$NEW/\" ;; *) new_enc=\"$K/$NEW\" ;; esac; "
+                + "changed_enc=1; if ! printf '%s\\n' \"$new_enc\" > \"$M/$NEW/metadata_encryption_dir\"; then abort ERR_WRITE_ENCRYPTION_PATH 24; fi; fi; "
+                + "if [ \"$old_active\" = \"$OLD\" ]; then "
+                + "changed_active=1; if ! printf '%s\\n' \"$NEW\" > \"$M/active\"; then abort ERR_WRITE_ACTIVE 25; fi; fi; "
+                + "status=$(gsi_tool status 2>&1) || { echo \"$status\"; abort ERR_STATUS 26; }; "
+                + "if ! printf '%s\\n' \"$status\" | awk -v old=\"$OLD\" -v new=\"$NEW\" "
+                + "'/^\\[[0-9]+\\] / { name=$0; sub(/^\\[[0-9]+\\] /, \"\", name); if (name == old) old_found=1; if (name == new) new_found=1 } "
+                + "END { exit (new_found && !old_found) ? 0 : 1 }'; then abort ERR_VERIFY_SLOT 27; fi; "
+                + "echo RENAMED_OK";
+    }
+
     String hostLabel() {
         String display = Build.DISPLAY == null ? "Android 主系统" : Build.DISPLAY.trim();
         return display.isEmpty() ? "Android 主系统" : display;
@@ -386,7 +471,7 @@ final class MultiSystemBackend {
 
     private static void requireSlotId(String slot) {
         if (validateSlotId(slot) == null || !slot.equals(validateSlotId(slot))) {
-            throw new IllegalArgumentException("槽位名称只允许 1–48 位英文字母、数字和下划线。");
+            throw new IllegalArgumentException("槽位名称需为 1–48 个中文、字母、数字或下划线。");
         }
     }
 

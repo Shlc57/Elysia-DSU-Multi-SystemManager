@@ -7,7 +7,7 @@
 ## 第一版功能
 
 - Root 授权与 `gsi_tool` 探测；读取已安装 DSU 槽、活动/运行槽以及 `/data` 可用空间。
-- 支持独立分区镜像多选、镜像 ZIP、ROM 文件夹、raw/sparse/gzip 镜像和 `super.img` LP 解包；支持 system、system_ext、product、vendor、odm、vendor_dlkm、system_dlkm、mi_ext。
+- 支持独立分区镜像多选、镜像 ZIP、raw/sparse/gzip 镜像和 `super.img` LP 解包；支持 system、system_ext、product、vendor、odm、vendor_dlkm、system_dlkm、mi_ext。
 - 以新槽方式按固定顺序写入多个动态分区；设置 userdata 大小。拒绝覆盖同名槽，按 Root 临时副本 + DSU 分区 + userdata + 余量保守检查剩余 `/data` 空间和镜像传输长度。
 - `gsi_tool enable -d <slot> -s` 单次启动，并提供禁用 DSU 后重启回主系统。
 - 删除非运行槽位；正在运行 DSU 时禁止安装和删除，直切要求目标槽元数据核验并确认单次启动。
@@ -24,7 +24,7 @@
 ## 安装流程概览
 
 ```text
-添加镜像 → 设置槽位名称和 userdata → 选择镜像/ZIP/ROM 文件夹 → 返回首页
+添加镜像 → 设置槽位名称和 userdata → 选择镜像或 ZIP → 返回首页
 → 点击安装系统 → 前台服务解析镜像并写入同一个 DSU 槽
 → 清理暂存文件 → 在已安装系统列表中启动指定槽位
 ```

@@ -14,7 +14,7 @@ internal data class CompatibilityPlan(val kernel: String, val target: String, va
     companion object { const val MAX_BOOT_BYTES = 1024L * 1024 * 1024 }
 }
 
-/** Runs the pinned bundled CLI; flashing is a separate explicit-confirmation path. */
+/** Runs the pinned bundled CLI and repeats all safety checks immediately before any flash. */
 internal class CompatibilityTool(private val context: Context, private val runner: CommandRunner = CommandRunner()) {
     private val imported = File(context.filesDir, "compatibility/dsu-permissive-v0.7.0.sh")
     private data class Invocation(val backups: String, val script: String)

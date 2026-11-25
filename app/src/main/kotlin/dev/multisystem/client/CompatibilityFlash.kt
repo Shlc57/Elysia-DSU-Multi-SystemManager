@@ -1,7 +1,7 @@
 package dev.multisystem.client
 
 internal enum class CompatibilityFlashPhase(val title: String) {
-    Checking("复核环境与脚本"), Backup("备份原始引导分区"), Patch("生成并验证补丁"), Flash("刷入并回读校验")
+    Checking("准备操作"), Backup("备份原始引导分区"), Patch("生成并验证补丁"), Flash("刷入并回读校验")
 }
 
 internal data class CompatibilityFlashProgress(
