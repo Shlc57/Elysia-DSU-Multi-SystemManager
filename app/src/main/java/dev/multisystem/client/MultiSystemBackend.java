@@ -31,9 +31,14 @@ final class MultiSystemBackend {
     };
 
     private final CommandRunner runner;
+    private final SlotBuildInfoReader buildInfo;
 
     MultiSystemBackend() { this(new CommandRunner()); }
-    MultiSystemBackend(CommandRunner runner) { this.runner = runner; }
+    MultiSystemBackend(CommandRunner runner) { this.runner = runner; this.buildInfo = null; }
+    MultiSystemBackend(android.content.Context context) {
+        this.runner = new CommandRunner();
+        this.buildInfo = new SlotBuildInfoReader(runner, context.getApplicationInfo().sourceDir);
+    }
 
     static final class Snapshot {
         final boolean rootGranted;
@@ -149,6 +154,7 @@ final class MultiSystemBackend {
                     "INSTALL_INCOMPLETE", item.partitions, item.sizeBytes, item.active,
                     item.selected, false, item.dataIsolated));
         }
+        if (buildInfo != null) buildInfo.populate(slots);
         return new Snapshot(true, true, path, selected, runningSlot, running, oneShotBoot,
                 freeBytes, slots);
     }

@@ -40,7 +40,7 @@ internal data class Confirmation(val title: String, val message: String, val act
 internal class ManagerViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application
     private val prefs = app.getSharedPreferences("settings", 0)
-    private val backend = MultiSystemBackend()
+    private val backend = MultiSystemBackend(app)
     private val compatibility = CompatibilityTool(app)
     var compatibilityFlashProgress by mutableStateOf<CompatibilityFlashProgress?>(null)
         private set
@@ -104,9 +104,12 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         private set
     private var pendingSlot = saved.get<String>("pending_slot") ?: ""
     private var pendingData = saved.get<Long>("pending_data") ?: 0L
-    private var serviceGeneration = prefs.getInt("service_log_generation", -1)
-    private var serviceLogIndex = prefs.getInt("service_log_index", 0)
-    private var terminalGeneration = prefs.getInt("compose_terminal_generation", -1)
+    private val installationSync = InstallationSyncCursor(
+        prefs.getString("service_log_operation_id", null),
+        prefs.getInt("service_log_index", 0),
+        prefs.getString("compose_terminal_operation_id", null),
+    )
+    private var refreshPending = false
     val serviceListener = Runnable { syncInstallation() }
 
     val busy get() = loading || operationBusy || serviceBusy
@@ -227,7 +230,8 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
     fun setUserdata(value: String) { userdataInput = value; saved["userdata_input"] = value }
 
     fun refresh() {
-        if (loading || operationBusy || serviceBusy) return
+        if (operationBusy || serviceBusy) return
+        if (loading) { refreshPending = true; return }
         loading = true
         viewModelScope.launch {
             try {
@@ -235,7 +239,10 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
                 error = ""
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.message.orEmpty() }
-            finally { loading = false }
+            finally {
+                loading = false
+                if (refreshPending) { refreshPending = false; refresh() }
+            }
         }
     }
 
@@ -364,23 +371,23 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
     }
 
     fun syncInstallation() {
-        val generation = InstallationService.operationGeneration()
-        if (generation > 0) {
-            if (generation != serviceGeneration) { serviceGeneration = generation; serviceLogIndex = 0 }
-            val events = InstallationService.operationEventsFrom(serviceLogIndex)
+        val operationId = InstallationService.operationId()
+        if (operationId.isNotEmpty()) {
+            val events = installationSync.takeEvents(operationId, InstallationService.operationEventsFrom(0))
             events.forEach(::appendLog)
-            serviceLogIndex += events.size
-            prefs.edit().putInt("service_log_generation", serviceGeneration).putInt("service_log_index", serviceLogIndex).apply()
+            prefs.edit().putString("service_log_operation_id", installationSync.operationId)
+                .putInt("service_log_index", installationSync.eventIndex).apply()
         }
         serviceBusy = InstallationService.isBusy()
         installMessage = InstallationService.message.orEmpty()
         installProgress = InstallationService.progressPercent.coerceIn(0, 100)
-        if (generation > 0 && generation != terminalGeneration &&
-            (InstallationService.phase == InstallationService.Phase.SUCCEEDED || InstallationService.phase == InstallationService.Phase.FAILED)) {
-            terminalGeneration = generation
-            prefs.edit().putInt("compose_terminal_generation", generation).apply()
+        if ((InstallationService.phase == InstallationService.Phase.SUCCEEDED || InstallationService.phase == InstallationService.Phase.FAILED)
+            && installationSync.takeTerminal(operationId)) {
+            prefs.edit().putString("compose_terminal_operation_id", installationSync.terminalOperationId).apply()
             appendLog(installMessage)
-            if (InstallationService.phase == InstallationService.Phase.SUCCEEDED) { clearSelection(); refresh() }
+            if (InstallationService.phase == InstallationService.Phase.SUCCEEDED) clearSelection()
+            // Failed writes can leave an incomplete slot too; always reload the device's actual list.
+            refresh()
         }
     }
 

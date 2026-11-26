@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         InstallationService.listen(model.serviceListener)
         model.syncInstallation()
+        if (!model.loading) model.refresh()
     }
     override fun onStop() {
         InstallationService.unlisten(model.serviceListener)

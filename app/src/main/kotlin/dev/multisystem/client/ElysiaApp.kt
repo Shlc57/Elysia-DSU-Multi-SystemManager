@@ -987,6 +987,7 @@ private fun HomePage(model: ManagerViewModel, onImport: () -> Unit) {
                     StatusChip(if (slot.active) "正在运行" else if (slot.selected) "下次启动" else "已安装")
                 }
                 AppText("DSU · ${slot.sizeLabel()}", 12, muted = true)
+                AppText("构建时间：${slot.buildTimeLabel()}", 12, muted = true)
                 if (slot.partitions.isNotEmpty()) AppText("分区：${slot.partitions}", 12, muted = true)
                 val state = when {
                     slot.state == "INSTALL_INCOMPLETE" -> "安装未完成"

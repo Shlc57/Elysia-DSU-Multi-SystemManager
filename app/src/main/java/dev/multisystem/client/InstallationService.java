@@ -14,6 +14,7 @@ import android.os.Looper;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -35,7 +36,7 @@ public final class InstallationService extends Service {
     static volatile int progressPercent;
     static volatile int partitionProgressPercent;
     private static final ArrayList<String> OPERATION_EVENTS = new ArrayList<>();
-    private static int operationGeneration;
+    private static String operationId = "";
     static volatile long partitionSent;
     static volatile long partitionBytes;
     static volatile long totalSent;
@@ -53,13 +54,14 @@ public final class InstallationService extends Service {
     static void unlisten(Runnable callback) { if (listener == callback) listener = null; }
 
     static synchronized void beginOperationLog() {
-        operationGeneration++;
+        // UI cursors survive process restarts; a process-local counter would reuse an old task number.
+        operationId = UUID.randomUUID().toString();
         OPERATION_EVENTS.clear();
     }
 
     static synchronized void recordOperation(String line) { OPERATION_EVENTS.add(line); }
 
-    static synchronized int operationGeneration() { return operationGeneration; }
+    static synchronized String operationId() { return operationId; }
 
     static synchronized ArrayList<String> operationEventsFrom(int index) {
         int start = Math.max(0, Math.min(index, OPERATION_EVENTS.size()));
@@ -151,7 +153,7 @@ public final class InstallationService extends Service {
 
     private void install() {
         try {
-            new MultiSystemBackend().install(slotName, prepared.partitions, userdata,
+            new MultiSystemBackend(this).install(slotName, prepared.partitions, userdata,
                     new MultiSystemBackend.InstallProgressListener() {
                 @Override public void onPartitionStarted(String partition, int index, int count,
                                                           long totalBytesValue) {
