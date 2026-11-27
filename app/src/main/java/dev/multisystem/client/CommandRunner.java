@@ -2,6 +2,7 @@ package dev.multisystem.client;
 
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.FutureTask;
@@ -20,6 +21,40 @@ class CommandRunner {
 
     Result root(String... args) throws Exception {
         return execute(rootCommand(args), null, 2, TimeUnit.MINUTES, null, null);
+    }
+
+    interface StreamWriter { void writeTo(OutputStream output) throws Exception; }
+
+    Result rootWithWriter(String command, StreamWriter writer, long totalBytes,
+                          ProgressListener listener, OutputListener outputListener) throws Exception {
+        return execute(command, null, 60, TimeUnit.MINUTES, listener, outputListener,
+                output -> writeCounted(writer, output, totalBytes, listener));
+    }
+
+    static void writeCounted(StreamWriter writer, OutputStream output, long totalBytes,
+                             ProgressListener listener) throws Exception {
+        long[] sent = {0};
+        long[] lastReport = {System.nanoTime()};
+        OutputStream counted = new OutputStream() {
+            @Override public void write(int value) throws IOException {
+                write(new byte[]{(byte) value}, 0, 1);
+            }
+            @Override public void write(byte[] buffer, int offset, int count) throws IOException {
+                if (Thread.currentThread().isInterrupted()) throw new IOException("镜像流传输已取消。");
+                if (count > totalBytes - sent[0]) throw new IOException("镜像流超出分区大小。");
+                output.write(buffer, offset, count);
+                sent[0] += count;
+                long now = System.nanoTime();
+                if (listener != null && now - lastReport[0] >= TimeUnit.MILLISECONDS.toNanos(250)) {
+                    lastReport[0] = now;
+                    listener.onProgress(sent[0], totalBytes);
+                }
+            }
+        };
+        writer.writeTo(counted);
+        if (sent[0] != totalBytes) throw new IOException("镜像流被截断，分区未完整写入。");
+        output.flush();
+        if (listener != null) listener.onProgress(sent[0], totalBytes);
     }
 
     Result rootWithStream(String command, InputStream input, long totalBytes,
@@ -62,6 +97,12 @@ class CommandRunner {
 
     private static Result execute(String command, InputStream input, long timeout,
                                     TimeUnit timeoutUnit, ProgressListener listener, OutputListener outputListener) throws Exception {
+        return execute(command, input, timeout, timeoutUnit, listener, outputListener, null);
+    }
+
+    private static Result execute(String command, InputStream input, long timeout,
+                                  TimeUnit timeoutUnit, ProgressListener listener,
+                                  OutputListener outputListener, StreamWriter streamWriter) throws Exception {
         Process process = new ProcessBuilder("su", "-c", command)
                 .redirectErrorStream(true).start();
         FutureTask<String> reader = new FutureTask<>(() -> readLimited(process.getInputStream(), outputListener));
@@ -70,7 +111,9 @@ class CommandRunner {
         thread.start();
         FutureTask<Void> writer = new FutureTask<>(() -> {
             try (InputStream source = input; OutputStream output = process.getOutputStream()) {
-                if (source != null) {
+                if (streamWriter != null) {
+                    streamWriter.writeTo(output);
+                } else if (source != null) {
                     long sent = 0;
                     byte[] buffer = new byte[256 * 1024];
                     int count;

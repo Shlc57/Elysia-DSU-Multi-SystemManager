@@ -961,7 +961,18 @@ private fun HomePage(model: ManagerViewModel, onImport: () -> Unit) {
             exit = fadeOut(tween(160)) + shrinkVertically(tween(220))) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 AppText(model.installMessage, 13)
-                MProgress(progress = model.installProgress / 100f)
+                if (model.installPartitionProgress >= 0) {
+                    AppText("当前分区 ${model.installPartitionProgress}%", 12, muted = true)
+                    MProgress(progress = model.installPartitionProgress / 100f)
+                }
+                if (model.installProgress < 0) {
+                    if (model.serviceBusy) androidx.compose.material3.LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    AppText("${model.installProgressLabel} ${model.installProgress}%", 12, muted = true)
+                    MProgress(progress = model.installProgress / 100f)
+                }
+                if (model.installProgressDetail.isNotEmpty()) AppText(model.installProgressDetail, 12, muted = true)
+                if (model.installTimingDetail.isNotEmpty()) AppText(model.installTimingDetail, 12, muted = true)
             }
         }
         // The whole “已安装系统” block — heading, count and every slot — lives in one card, so the section reads as a

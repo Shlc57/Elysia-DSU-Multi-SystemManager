@@ -2,8 +2,14 @@ package dev.multisystem.client;
 
 import android.content.Context;
 import android.net.Uri;
+import android.database.Cursor;
+import android.os.ParcelFileDescriptor;
+import android.provider.OpenableColumns;
+import android.system.Os;
+import android.system.OsConstants;
 
 import java.io.BufferedInputStream;
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -23,17 +29,26 @@ import java.util.zip.ZipFile;
 
 /** Import only an explicit set of DSU partition images; never use archive paths as output paths. */
 final class RomImageImporter {
-    static final long MAX_IMAGE_BYTES = 100L * 1024L * 1024L * 1024L;
+    static final long MAX_IMAGE_BYTES = ImageSource.MAX_BYTES;
     private static final long DISK_RESERVE = 64L * 1024L * 1024L;
     private final Context context;
+    private final Progress progress;
 
-    RomImageImporter(Context context) { this.context = context.getApplicationContext(); }
+    interface Progress { void onProgress(String stage, long done, long total); }
 
-    static final class PreparedRom {
+    RomImageImporter(Context context) { this(context, null); }
+    RomImageImporter(Context context, Progress progress) {
+        this.context = context.getApplicationContext();
+        this.progress = progress;
+    }
+
+    static final class PreparedRom implements Closeable {
         final File directory;
         final List<MultiSystemBackend.PartitionImage> partitions;
         final List<String> ignoredFiles;
         final long totalBytes;
+        private final List<Closeable> resources = new ArrayList<>();
+        private final List<StreamingImageCache> caches = new ArrayList<>();
 
         PreparedRom(File directory, List<MultiSystemBackend.PartitionImage> partitions,
                     List<String> ignoredFiles, long totalBytes) {
@@ -47,11 +62,35 @@ final class RomImageImporter {
             StringBuilder result = new StringBuilder();
             for (MultiSystemBackend.PartitionImage part : partitions) {
                 result.append("• ").append(part.partition).append("  ·  ")
-                        .append(formatBytes(part.image.length())).append('\n');
+                        .append(formatBytes(part.image.sizeBytes)).append('\n');
             }
             result.append("合计：").append(formatBytes(totalBytes));
             if (!ignoredFiles.isEmpty()) result.append("\n\n未安装：").append(String.join("、", ignoredFiles));
             return result.toString();
+        }
+
+        PreparedRom keep(Closeable resource) { resources.add(resource); return this; }
+
+        long pendingTemporaryBytes() {
+            long bytes = 0;
+            for (StreamingImageCache cache : caches) bytes = Math.addExact(bytes, cache.pendingBytes());
+            return bytes;
+        }
+
+        @Override public void close() throws IOException {
+            IOException failure = null;
+            // Stop decoders before closing their ZIP/file-descriptor sources.
+            for (StreamingImageCache cache : caches) {
+                try { cache.close(); }
+                catch (IOException error) { if (failure == null) failure = error; else failure.addSuppressed(error); }
+            }
+            caches.clear();
+            for (int i = resources.size() - 1; i >= 0; i--) {
+                try { resources.get(i).close(); }
+                catch (IOException error) { if (failure == null) failure = error; else failure.addSuppressed(error); }
+            }
+            resources.clear();
+            if (failure != null) throw failure;
         }
     }
 
@@ -62,26 +101,108 @@ final class RomImageImporter {
     }
 
     PreparedRom fromFile(Uri uri, String displayName, File directory) throws Exception {
+        prepareDirectory(directory);
+        report(progress, "正在读取镜像目录和分区头…", 0, -1);
+        ParcelFileDescriptor descriptor = openSeekable(uri);
+        if (descriptor != null) {
+            try {
+                File source = new File("/proc/self/fd/" + descriptor.getFd());
+                PreparedRom rom;
+                if (displayName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                    rom = extractZip(source, directory, progress);
+                } else if (isSuperImage(displayName) && !displayName.toLowerCase(Locale.ROOT).endsWith(".gz")
+                        && !sparseFile(source)) {
+                    rom = extractSuper(source, directory, new ArrayList<>());
+                } else if (!isSuperImage(displayName)) {
+                    try {
+                        ImageSource image = ImageSource.inspect(displayName, descriptor.getStatSize(), () -> new FileInputStream(source));
+                        List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
+                        parts.add(new MultiSystemBackend.PartitionImage(singlePartition(displayName), image));
+                        rom = result(directory, parts, new ArrayList<>());
+                    } catch (ImageSource.UnknownSizeException unknown) {
+                        try (InputStream input = new FileInputStream(source)) {
+                            rom = fromStream(input, displayName, directory, descriptor.getStatSize(), progress);
+                        }
+                    }
+                } else {
+                    try {
+                        ImageSource image = ImageSource.inspect(displayName, descriptor.getStatSize(), () -> new FileInputStream(source));
+                        rom = streamSuper(image, directory, new ArrayList<>(), progress);
+                    } catch (ImageSource.UnknownSizeException unknown) {
+                        try (InputStream input = new FileInputStream(source)) {
+                            rom = fromStream(input, displayName, directory, descriptor.getStatSize(), progress);
+                        }
+                    }
+                }
+                return rom.keep(descriptor);
+            } catch (Exception failure) {
+                descriptor.close();
+                throw failure;
+            }
+        }
         try (InputStream input = context.getContentResolver().openInputStream(uri)) {
             if (input == null) throw new IOException("无法打开所选文件。");
-            return fromStream(input, displayName, directory);
+            return fromStream(input, displayName, directory, documentSize(uri), progress);
+        }
+    }
+
+    private ParcelFileDescriptor openSeekable(Uri uri) {
+        ParcelFileDescriptor descriptor = null;
+        try {
+            descriptor = context.getContentResolver().openFileDescriptor(uri, "r");
+            if (descriptor != null) {
+                Os.lseek(descriptor.getFileDescriptor(), 0, OsConstants.SEEK_SET);
+                return descriptor;
+            }
+        } catch (Exception ignored) { }
+        if (descriptor != null) try { descriptor.close(); } catch (IOException ignored) { }
+        return null;
+    }
+
+    private long documentSize(Uri uri) {
+        try (Cursor cursor = context.getContentResolver().query(uri, new String[]{OpenableColumns.SIZE}, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) return cursor.getLong(0);
+        } catch (Exception ignored) { }
+        return -1;
+    }
+
+    private static boolean sparseFile(File file) throws IOException {
+        try (InputStream input = new FileInputStream(file)) {
+            byte[] header = new byte[4];
+            return input.read(header) == 4 && SuperImage.isSparse(header);
         }
     }
 
     static PreparedRom fromStream(InputStream input, String filename, File directory) throws Exception {
+        return fromStream(input, filename, directory, -1, null);
+    }
+
+    private static PreparedRom fromStream(InputStream input, String filename, File directory,
+                                          long sourceBytes, Progress progress) throws Exception {
         prepareDirectory(directory);
         List<String> ignored = new ArrayList<>();
         if (filename.toLowerCase(Locale.ROOT).endsWith(".zip")) {
             File archive = new File(directory, "rom-source.zip");
-            try (OutputStream out = boundedOutput(archive, directory)) { copy(input, out); }
-            try { return extractZip(archive, directory); }
-            finally { archive.delete(); }
+            report(progress, "正在缓存无法随机读取的镜像包…", 0, sourceBytes);
+            try (OutputStream out = boundedOutput(archive, directory)) {
+                copy(input, out, "正在缓存镜像包", sourceBytes, progress);
+            }
+            return extractZip(archive, directory, progress);
         }
         if (isSuperImage(filename)) {
             File source = new File(directory, "super-raw.img");
-            saveNormalized(input, filename, source, directory);
+            saveNormalized(input, filename, source, directory, sourceBytes, progress);
             return extractSuper(source, directory, ignored);
         }
+        String partition = singlePartition(filename);
+        File output = new File(directory, partition + ".img");
+        saveNormalized(input, filename, output, directory, sourceBytes, progress);
+        List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
+        parts.add(new MultiSystemBackend.PartitionImage(partition, output));
+        return result(directory, parts, ignored);
+    }
+
+    private static String singlePartition(String filename) throws IOException {
         String partition = MultiSystemBackend.partitionFromFilename(filename);
         if (partition == null) {
             // A single GSI commonly has a release-specific name. Never reinterpret known
@@ -93,20 +214,19 @@ final class RomImageImporter {
             }
             partition = "system";
         }
-        File output = new File(directory, partition + ".img");
-        saveNormalized(input, filename, output, directory);
-        List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
-        parts.add(new MultiSystemBackend.PartitionImage(partition, output));
-        return result(directory, parts, ignored);
+        return partition;
     }
 
-    private static PreparedRom extractZip(File archive, File directory) throws Exception {
+    static PreparedRom extractZip(File archive, File directory, Progress progress) throws Exception {
+        prepareDirectory(directory);
+        report(progress, "正在读取 ZIP 分区目录…", 0, -1);
         List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
         List<String> ignored = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         ArrayList<ZipEntry> entries = new ArrayList<>();
         ZipEntry superEntry = null;
-        try (ZipFile zip = new ZipFile(archive)) {
+        ZipFile zip = new ZipFile(archive);
+        try {
             Enumeration<? extends ZipEntry> enumeration = zip.entries();
             int count = 0;
             while (enumeration.hasMoreElements()) {
@@ -132,23 +252,38 @@ final class RomImageImporter {
             }
             if (superEntry != null) {
                 if (!entries.isEmpty()) throw new IOException("ZIP 同时包含 super 和独立分区；请只保留一种镜像来源。");
-                File source = new File(directory, "super-raw.img");
-                try (InputStream input = zip.getInputStream(superEntry)) {
-                    saveNormalized(input, superEntry.getName(), source, directory);
+                ZipEntry entry = superEntry;
+                ImageSource.Opener opener = () -> ImageSource.checkedZip(zip.getInputStream(entry), entry.getSize(), entry.getCrc());
+                try {
+                    ImageSource image = ImageSource.inspect(entry.getName(), entry.getSize(), opener);
+                    return streamSuper(image, directory, ignored, progress).keep(zip);
+                } catch (ImageSource.UnknownSizeException unknown) {
+                    File source = new File(directory, "super-raw.img");
+                    try (InputStream input = opener.open()) {
+                        saveNormalized(input, entry.getName(), source, directory, entry.getSize(), progress);
+                    }
+                    return extractSuper(source, directory, ignored).keep(zip);
                 }
-                return extractSuper(source, directory, ignored);
             }
             for (ZipEntry entry : entries) {
                 String name = entry.getName().replace('\\', '/');
                 String partition = MultiSystemBackend.partitionFromFilename(name.substring(name.lastIndexOf('/') + 1));
-                File output = new File(directory, partition + ".img");
-                try (InputStream input = zip.getInputStream(entry)) {
-                    saveNormalized(input, name, output, directory);
+                ImageSource.Opener opener = () -> ImageSource.checkedZip(zip.getInputStream(entry), entry.getSize(), entry.getCrc());
+                try {
+                    parts.add(new MultiSystemBackend.PartitionImage(partition, ImageSource.inspect(name, entry.getSize(), opener)));
+                } catch (ImageSource.UnknownSizeException unknown) {
+                    File output = new File(directory, partition + ".img");
+                    try (InputStream input = opener.open()) {
+                        saveNormalized(input, name, output, directory, entry.getSize(), progress);
+                    }
+                    parts.add(new MultiSystemBackend.PartitionImage(partition, output));
                 }
-                parts.add(new MultiSystemBackend.PartitionImage(partition, output));
             }
+            return result(directory, parts, ignored).keep(zip);
+        } catch (Exception failure) {
+            zip.close();
+            throw failure;
         }
-        return result(directory, parts, ignored);
     }
 
     PreparedRom fromFolder(List<NamedUri> files, File directory) throws Exception {
@@ -169,33 +304,55 @@ final class RomImageImporter {
         }
         if (hasSuper && files.size() != 1) throw new IOException("super 与独立分区不能混合安装。");
         if (hasSuper) return fromFile(files.get(0).uri, files.get(0).name, directory);
-        for (NamedUri file : files) {
-            String partition = MultiSystemBackend.partitionFromFilename(file.name);
-            File output = new File(directory, partition + ".img");
-            try (InputStream input = context.getContentResolver().openInputStream(file.uri)) {
-                if (input == null) throw new IOException("无法读取 " + file.name);
-                saveNormalized(input, file.name, output, directory);
+        List<PreparedRom> children = new ArrayList<>();
+        try {
+            for (NamedUri file : files) {
+                PreparedRom child = fromFile(file.uri, file.name, directory);
+                children.add(child);
+                parts.addAll(child.partitions);
             }
-            parts.add(new MultiSystemBackend.PartitionImage(partition, output));
+            PreparedRom rom = result(directory, parts, new ArrayList<>());
+            for (PreparedRom child : children) rom.keep(child);
+            return rom;
+        } catch (Exception failure) {
+            for (PreparedRom child : children) try { child.close(); } catch (IOException close) { failure.addSuppressed(close); }
+            throw failure;
         }
-        return result(directory, parts, new ArrayList<>());
     }
 
     private static PreparedRom extractSuper(File source, File directory, List<String> ignored) throws Exception {
-        SuperImage.Info info = SuperImage.parse(source);
+        return extractSuper(source, directory, ignored, null);
+    }
+
+    static PreparedRom streamSuper(ImageSource source, File directory, List<String> ignored, Progress progress) throws Exception {
+        prepareDirectory(directory);
+        StreamingImageCache cache = new StreamingImageCache(source, directory, progress);
+        try { return extractSuper(cache.file, directory, ignored, cache); }
+        catch (Exception failure) {
+            try { cache.close(); } catch (IOException close) { failure.addSuppressed(close); }
+            throw failure;
+        }
+    }
+
+    private static PreparedRom extractSuper(File source, File directory, List<String> ignored,
+                                            StreamingImageCache cache) throws Exception {
+        SuperImage.Info info = SuperImage.parse(source, cache);
         if (!info.error.isEmpty()) throw new IOException("解析 super.img 失败：" + info.error);
         List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
         for (SuperImage.Partition part : info.partitions) {
-            File output = new File(directory, part.name + ".img");
-            try (InputStream input = SuperImage.openPartition(source, part);
-                 OutputStream out = boundedOutput(output, directory)) {
-                long copied = copy(input, out);
-                if (copied != part.size) throw new IOException("super 分区提取长度不符：" + part.name);
-            }
-            parts.add(new MultiSystemBackend.PartitionImage(part.name, output));
+            ImageSource image = ImageSource.rawPartition(part.size, () -> SuperImage.openPartition(source, part, cache));
+            parts.add(new MultiSystemBackend.PartitionImage(part.name, image));
         }
-        source.delete();
-        return result(directory, parts, ignored);
+        PreparedRom rom = result(directory, parts, ignored);
+        if (cache != null) {
+            rom.caches.add(cache);
+            int last = rom.partitions.size() - 1;
+            MultiSystemBackend.PartitionImage part = rom.partitions.get(last);
+            // No slot can become complete until the entire container's sparse/gzip/ZIP checks pass.
+            rom.partitions.set(last, new MultiSystemBackend.PartitionImage(part.partition,
+                    part.image.withVerification(cache::verifyComplete)));
+        }
+        return rom;
     }
 
     static boolean isSuperImage(String name) {
@@ -204,19 +361,34 @@ final class RomImageImporter {
 
     private static PreparedRom result(File directory, List<MultiSystemBackend.PartitionImage> parts,
                                       List<String> ignored) throws Exception {
-        MultiSystemBackend.validatePartitionImages(parts);
+        // A folder may contain one explicit non-system partition; validate the complete set at its caller.
+        if (parts.isEmpty()) throw new IOException("镜像包没有可安装的分区。");
+        parts.sort((a, b) -> MultiSystemBackend.partitionOrder(a.partition) - MultiSystemBackend.partitionOrder(b.partition));
         long total = 0L;
-        for (MultiSystemBackend.PartitionImage part : parts) total = Math.addExact(total, part.image.length());
+        for (MultiSystemBackend.PartitionImage part : parts) total = Math.addExact(total, part.image.sizeBytes);
         return new PreparedRom(directory, parts, ignored, total);
     }
 
-    private static void saveNormalized(InputStream input, String filename, File output, File directory) throws Exception {
-        InputStream source = filename.toLowerCase(Locale.ROOT).endsWith(".gz") ? new GZIPInputStream(input) : input;
-        try (BufferedInputStream buffered = new BufferedInputStream(source);
+    private static void saveNormalized(InputStream input, String filename, File output, File directory,
+                                       long sourceBytes, Progress progress) throws Exception {
+        String stage = "正在展开 " + filename;
+        report(progress, stage, 0, -1);
+        boolean gzip = filename.toLowerCase(Locale.ROOT).endsWith(".gz");
+        InputStream source = gzip ? new GZIPInputStream(input, 256 * 1024) : input;
+        long[] lastReport = {0};
+        try (BufferedInputStream buffered = new BufferedInputStream(source, 256 * 1024);
              OutputStream target = boundedOutput(output, directory)) {
-            SuperImage.copyToRaw(buffered, target, -1L, null);
+            SuperImage.copyToRaw(buffered, target, gzip ? -1 : sourceBytes, (done, total) -> {
+                long now = System.nanoTime();
+                if (now - lastReport[0] >= 250_000_000L) {
+                    lastReport[0] = now;
+                    report(progress, stage, done, total);
+                }
+            });
+            if (buffered.read() != -1) throw new IOException("sparse 镜像包含多余数据。");
         }
         if (output.length() == 0 || output.length() % 512L != 0) throw new IOException("分区镜像长度不符合 512 字节对齐。");
+        report(progress, stage, output.length(), output.length());
     }
 
     private static void prepareDirectory(File directory) throws IOException {
@@ -224,25 +396,44 @@ final class RomImageImporter {
     }
 
     private static OutputStream boundedOutput(File file, File directory) throws IOException {
+        if (directory.getUsableSpace() < DISK_RESERVE) throw new IOException("暂存空间不足（预留 64 MiB）。");
         return new FilterOutputStream(new FileOutputStream(file)) {
             long written;
+            long nextSpaceCheck;
             @Override public void write(int value) throws IOException { write(new byte[]{(byte) value}, 0, 1); }
             @Override public void write(byte[] buffer, int offset, int count) throws IOException {
                 if (Thread.currentThread().isInterrupted()) throw new IOException("导入已取消。");
                 if (count > MAX_IMAGE_BYTES - written) throw new IOException("单个镜像超过 100 GiB 上限。");
-                if (directory.getUsableSpace() < DISK_RESERVE + count) throw new IOException("暂存空间不足（预留 64 MiB）。");
+                if (written >= nextSpaceCheck) {
+                    if (directory.getUsableSpace() < DISK_RESERVE + count) throw new IOException("暂存空间不足（预留 64 MiB）。");
+                    nextSpaceCheck = written + 16L * 1024 * 1024;
+                }
                 out.write(buffer, offset, count);
                 written += count;
             }
         };
     }
 
-    private static long copy(InputStream input, OutputStream output) throws IOException {
+    private static long copy(InputStream input, OutputStream output, String stage, long total, Progress progress) throws IOException {
         long copied = 0L;
+        long lastReport = 0;
         byte[] buffer = new byte[1024 * 1024];
         int count;
-        while ((count = input.read(buffer)) != -1) { output.write(buffer, 0, count); copied += count; }
+        while ((count = input.read(buffer)) != -1) {
+            output.write(buffer, 0, count);
+            copied += count;
+            long now = System.nanoTime();
+            if (now - lastReport >= 250_000_000L) {
+                lastReport = now;
+                report(progress, stage, copied, total);
+            }
+        }
+        report(progress, stage, copied, copied);
         return copied;
+    }
+
+    private static void report(Progress progress, String stage, long done, long total) {
+        if (progress != null) progress.onProgress(stage, done, total);
     }
 
     private static String formatBytes(long bytes) {

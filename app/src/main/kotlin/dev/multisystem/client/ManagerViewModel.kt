@@ -85,6 +85,14 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         private set
     var installProgress by mutableStateOf(InstallationService.progressPercent)
         private set
+    var installProgressDetail by mutableStateOf(InstallationService.progressDetail)
+        private set
+    var installTimingDetail by mutableStateOf(InstallationService.timingDetail)
+        private set
+    var installPartitionProgress by mutableStateOf(InstallationService.partitionProgressPercent)
+        private set
+    var installProgressLabel by mutableStateOf("准备进度")
+        private set
     var confirmation by mutableStateOf<Confirmation?>(null)
     var logs by mutableStateOf(loadLogs())
         private set
@@ -380,7 +388,17 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         }
         serviceBusy = InstallationService.isBusy()
         installMessage = InstallationService.message.orEmpty()
-        installProgress = InstallationService.progressPercent.coerceIn(0, 100)
+        installProgress = InstallationService.progressPercent.coerceIn(-1, 100)
+        installProgressDetail = InstallationService.progressDetail
+        installTimingDetail = InstallationService.timingDetail
+        installPartitionProgress = if (InstallationService.phase == InstallationService.Phase.WRITING)
+            InstallationService.partitionProgressPercent else -1
+        installProgressLabel = when (InstallationService.phase) {
+            InstallationService.Phase.PREPARING -> "准备进度"
+            InstallationService.Phase.WRITING -> "写入总进度"
+            InstallationService.Phase.FAILED -> "停止时进度"
+            else -> "进度"
+        }
         if ((InstallationService.phase == InstallationService.Phase.SUCCEEDED || InstallationService.phase == InstallationService.Phase.FAILED)
             && installationSync.takeTerminal(operationId)) {
             prefs.edit().putString("compose_terminal_operation_id", installationSync.terminalOperationId).apply()

@@ -3,8 +3,6 @@ package dev.multisystem.client;
 import android.os.Build;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -70,9 +68,13 @@ final class MultiSystemBackend {
 
     static final class PartitionImage {
         final String partition;
-        final File image;
+        final ImageSource image;
 
-        PartitionImage(String partition, File image) {
+        PartitionImage(String partition, File image) throws java.io.IOException {
+            this(partition, ImageSource.fromFile(image));
+        }
+
+        PartitionImage(String partition, ImageSource image) {
             this.partition = partition;
             this.image = image;
         }
@@ -83,10 +85,15 @@ final class MultiSystemBackend {
         void onPartitionProgress(String partition, long sentBytes, long partitionBytes,
                                  long aggregateBytes, long totalBytes);
         void onPartitionCompleted(String partition, int index, int count,
-                                  long aggregateBytes, long totalBytes);
+                                   long aggregateBytes, long totalBytes);
+        default void onFinalizing() { }
     }
 
     Snapshot load() throws Exception {
+        return load(true);
+    }
+
+    private Snapshot load(boolean includeBuildInfo) throws Exception {
         CommandRunner.Result identity = runner.root("id");
         boolean root = identity.exitCode == 0 && identity.output.contains("uid=0");
         if (!root) return new Snapshot(false, false, "", "", "", false, false,
@@ -154,12 +161,17 @@ final class MultiSystemBackend {
                     "INSTALL_INCOMPLETE", item.partitions, item.sizeBytes, item.active,
                     item.selected, false, item.dataIsolated));
         }
-        if (buildInfo != null) buildInfo.populate(slots);
+        if (includeBuildInfo && buildInfo != null) buildInfo.populate(slots);
         return new Snapshot(true, true, path, selected, runningSlot, running, oneShotBoot,
                 freeBytes, slots);
     }
 
     String install(String slot, List<PartitionImage> images, long userdataBytes,
+                   InstallProgressListener progress) throws Exception {
+        return install(slot, images, userdataBytes, 0, progress);
+    }
+
+    String install(String slot, List<PartitionImage> images, long userdataBytes, long pendingSourceBytes,
                    InstallProgressListener progress) throws Exception {
         requireSlotId(slot);
         images = new ArrayList<>(images);
@@ -167,22 +179,21 @@ final class MultiSystemBackend {
         if (userdataBytes < MIN_USERDATA_BYTES || userdataBytes > MAX_USERDATA_BYTES) {
             throw new IllegalArgumentException("userdata 大小需在 1–64 GiB 之间。");
         }
-        Snapshot current = load();
+        if (pendingSourceBytes < 0 || pendingSourceBytes > ImageSource.MAX_BYTES) throw new IllegalArgumentException("镜像缓存空间异常。");
+        Snapshot current = load(false);
         ensureReady(current);
         if (current.runningDsu) throw new IllegalStateException("不能在 DSU 副系统中安装；请先重启回主系统，再安装新槽位。");
         long imageBytes = 0L;
-        for (PartitionImage item : images) imageBytes = Math.addExact(imageBytes, item.image.length());
+        for (PartitionImage item : images) imageBytes = Math.addExact(imageBytes, item.image.sizeBytes);
         long safetyMargin = 256L * 1024L * 1024L;
         if (imageBytes > (Long.MAX_VALUE - userdataBytes - safetyMargin) / 2L) {
             throw new IllegalArgumentException("镜像过大，空间需求计算溢出。");
         }
-        long largestImage = 0;
-        for (PartitionImage image : images) largestImage = Math.max(largestImage, image.image.length());
-        // Already staged in app storage. Only one root-side temp image exists at a time.
-        long estimatedPeakBytes = imageBytes + largestImage + userdataBytes + safetyMargin;
+        // Images are streamed directly to gsid; no additional root-side image copy is needed.
+        long estimatedPeakBytes = imageBytes + userdataBytes + safetyMargin + pendingSourceBytes;
         if (current.freeBytes <= 0) throw new IllegalStateException("无法读取 /data 可用空间，为安全起见取消安装。");
         if (estimatedPeakBytes > current.freeBytes) {
-            throw new IllegalStateException("剩余 /data 空间不足以创建多分区 DSU（含临时副本、分区镜像、userdata 和余量）。");
+            throw new IllegalStateException("剩余 /data 空间不足以创建多分区 DSU（分区镜像、userdata、剩余 super 缓存和余量）。");
         }
         for (SystemSlot item : current.slots) {
             if (item.id.equals(slot)) throw new IllegalStateException("该槽位已存在，请换一个槽位名称。");
@@ -213,11 +224,10 @@ final class MultiSystemBackend {
                         partitionIndex, images.size(), imageBytes);
                 CommandRunner.ProgressListener transfer = progress == null ? null
                         : (sent, total) -> progress.onPartitionProgress(item.partition, sent,
-                                item.image.length(), aggregateBefore + sent, totalImageBytes);
-                CommandRunner.Result result = installPartition(slot, item, userdataBytes,
-                        completedBytes, imageBytes, transfer);
+                                item.image.sizeBytes, aggregateBefore + sent, totalImageBytes);
+                CommandRunner.Result result = installPartition(slot, item, userdataBytes, transfer);
                 if (result.exitCode != 0) throw installationError(item.partition, result);
-                completedBytes += item.image.length();
+                completedBytes += item.image.sizeBytes;
                 operationLog.append(item.partition).append(": ").append(result.output).append('\n');
                 if (progress != null) progress.onPartitionCompleted(item.partition,
                         partitionIndex, images.size(), completedBytes, imageBytes);
@@ -233,11 +243,12 @@ final class MultiSystemBackend {
             throw failure;
         }
 
+        if (progress != null) progress.onFinalizing();
         CommandRunner.Result disabled = runner.root("gsi_tool", "disable");
         if (disabled.exitCode != 0) {
             throw new IllegalStateException("分区已写入，但无法清除安装启动标记。请先检查 gsi_tool status。\n" + disabled.output);
         }
-        Snapshot installed = load();
+        Snapshot installed = load(false);
         SystemSlot target = findSlot(installed, slot);
         if (target == null || !target.dataIsolated) throw new IllegalStateException("写入结束但未检测到槽位的 userdata，保留未完成标记。");
         Set<String> found = new HashSet<>(java.util.Arrays.asList(target.partitions.split(", ")));
@@ -249,29 +260,19 @@ final class MultiSystemBackend {
     }
 
     private CommandRunner.Result installPartition(String slot, PartitionImage part, long userdataBytes,
-                                                   long completedBytes,
-                                                   long totalBytes, CommandRunner.ProgressListener progress) throws Exception {
-        String installPath = DATA_ROOT + "/" + slot;
-        String tempPath = "/data/local/tmp/dsu_install_" + slot + "_" + part.partition + ".img";
-        StringBuilder command = new StringBuilder("cat ").append(CommandRunner.quote(tempPath))
-                .append(" | gsi_tool install --install-dir=").append(CommandRunner.quote(installPath))
-                .append(" --gsi-size=").append(part.image.length())
-                .append(" --userdata-size=").append(userdataBytes);
-        command.append(" --partition-name ").append(CommandRunner.quote(part.partition));
-        command.append(" --no-reboot");
+                                                   CommandRunner.ProgressListener progress) throws Exception {
+        return runner.rootWithWriter(buildInstallCommand(slot, part.partition, part.image.sizeBytes, userdataBytes),
+                part.image::writeTo, part.image.sizeBytes, progress, null);
+    }
 
-        String script = "IMG=" + CommandRunner.quote(tempPath) + "; umask 077; "
-                + "if [ -e \"$IMG\" ] || [ -L \"$IMG\" ]; then echo ERR_TEMP_EXISTS; exit 10; fi; "
-                + "trap 'rm -f \"$IMG\"' EXIT; "
-                + "cat > \"$IMG\" || { echo ERR_STAGE_IMAGE; rm -f \"$IMG\"; exit 7; }; "
-                + "ACTUAL=$(wc -c < \"$IMG\"); if [ \"$ACTUAL\" -ne " + part.image.length() + " ]; then echo ERR_SIZE_MISMATCH; rm -f \"$IMG\"; exit 6; fi; "
-                + command + "; RC=$?; "
-                + "if [ \"$RC\" -ne 0 ]; then echo INSTALL_FAILED_RC=$RC; exit \"$RC\"; fi; echo PARTITION_OK";
-        CommandRunner.ProgressListener aggregate = progress == null ? null
-                : (sent, ignored) -> progress.onProgress(completedBytes + sent, totalBytes);
-        try (InputStream input = new FileInputStream(part.image)) {
-            return runner.rootWithStream(script, input, part.image.length(), aggregate);
+    static String buildInstallCommand(String slot, String partition, long bytes, long userdataBytes) {
+        requireSlotId(slot);
+        if (!isSupportedPartition(partition) || bytes <= 0 || bytes > ImageSource.MAX_BYTES || bytes % 512 != 0) {
+            throw new IllegalArgumentException("无效的分区或镜像大小。");
         }
+        return "exec gsi_tool install --install-dir=" + CommandRunner.quote(DATA_ROOT + "/" + slot)
+                + " --gsi-size=" + bytes + " --userdata-size=" + userdataBytes
+                + " --partition-name " + CommandRunner.quote(partition) + " --no-reboot";
     }
 
     private IllegalStateException installationError(String partition, CommandRunner.Result result) {
@@ -283,14 +284,14 @@ final class MultiSystemBackend {
         Set<String> seen = new HashSet<>();
         boolean hasSystem = false;
         for (PartitionImage item : images) {
-            if (item == null || item.image == null || !item.image.isFile() || item.image.length() <= 0) {
+            if (item == null || item.image == null || item.image.sizeBytes <= 0
+                    || item.image.sizeBytes > ImageSource.MAX_BYTES || item.image.sizeBytes % 512 != 0) {
                 throw new IllegalArgumentException("分区镜像缺失或为空。");
             }
             if (item.partition == null || !PARTITION_NAME.matcher(item.partition).matches() || !isSupportedPartition(item.partition)) {
                 throw new IllegalArgumentException("不支持的 DSU 分区名称：" + item.partition);
             }
             if (!seen.add(item.partition)) throw new IllegalArgumentException("镜像中包含重复分区：" + item.partition);
-            rejectCompressedOrSparse(item.image);
             if ("system".equals(item.partition)) hasSystem = true;
         }
         if (!hasSystem) throw new IllegalArgumentException("多分区 ROM 必须包含 system.img。");
@@ -489,22 +490,6 @@ final class MultiSystemBackend {
     private static SystemSlot findSlot(Snapshot snapshot, String id) {
         for (SystemSlot slot : snapshot.slots) if (slot.id.equals(id)) return slot;
         return null;
-    }
-
-    private static void rejectCompressedOrSparse(File image) throws Exception {
-        String name = image.getName().toLowerCase(java.util.Locale.ROOT);
-        if (name.endsWith(".gz") || name.endsWith(".xz") || name.endsWith(".zip")) {
-            throw new IllegalArgumentException("应先解压分区镜像，再传入 raw .img。");
-        }
-        if (image.length() % 512L != 0) throw new IllegalArgumentException("镜像大小不是 512 字节对齐，疑似损坏或格式错误。");
-        try (InputStream input = new FileInputStream(image)) {
-            byte[] magic = new byte[4];
-            if (input.read(magic) == 4 && (magic[0] & 0xff) == 0x3a
-                    && (magic[1] & 0xff) == 0xff && (magic[2] & 0xff) == 0x26
-                    && (magic[3] & 0xff) == 0xed) {
-                throw new IllegalArgumentException("检测到 Android sparse 镜像；请先转换为 raw 分区镜像。");
-            }
-        }
     }
 
     private static List<SystemSlot> parseSlots(String output, String selected,

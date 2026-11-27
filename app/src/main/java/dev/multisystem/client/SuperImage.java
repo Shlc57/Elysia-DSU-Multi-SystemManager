@@ -31,6 +31,10 @@ public final class SuperImage {
         void onProgress(long done, long total);
     }
 
+    public interface Availability {
+        void await(long offset, long length) throws IOException;
+    }
+
     public static final class Partition {
         public String name = "";
         public long size = 0;
@@ -66,7 +70,8 @@ public final class SuperImage {
             long done = 4;
             byte[] buf = new byte[1024 * 1024];
             int n;
-            while ((n = in.read(buf)) > 0) {
+            while ((n = in.read(buf)) != -1) {
+                if (n == 0) continue;
                 out.write(buf, 0, n);
                 done += n;
                 if (cb != null) cb.onProgress(done, sourceSize);
@@ -118,6 +123,7 @@ public final class SuperImage {
                     out.write(buf, 0, r);
                     crc.update(buf, 0, r);
                     left -= r;
+                    if (cb != null) cb.onProgress(outBlocks * blkSize + outputBytes - left, totalBlks * blkSize);
                 }
             } else if (type == 0xCAC2) { // FILL
                 if (dataLen != 4) throw new IOException("sparse FILL 长度不符");
@@ -125,24 +131,26 @@ public final class SuperImage {
                 if (readFully(in, pat, 4) != 4) throw new IOException("sparse FILL 被截断");
                 long bytes = chunkBlocks * blkSize;
                 long left = bytes;
+                for (int i = 0; i < buf.length; i += 4) {
+                    buf[i] = pat[0]; buf[i + 1] = pat[1]; buf[i + 2] = pat[2]; buf[i + 3] = pat[3];
+                }
                 while (left > 0) {
                     int n = (int) Math.min((long) buf.length, left);
-                    for (int i = 0; i < n; i += 4) {
-                        for (int k = 0; k < 4 && i + k < n; k++) buf[i + k] = pat[k];
-                    }
                     out.write(buf, 0, n);
                     crc.update(buf, 0, n);
                     left -= n;
+                    if (cb != null) cb.onProgress(outBlocks * blkSize + outputBytes - left, totalBlks * blkSize);
                 }
             } else if (type == 0xCAC3) { // DONT_CARE
                 if (dataLen != 0) throw new IOException("sparse DONT_CARE 长度不符");
                 long left = chunkBlocks * blkSize;
+                Arrays.fill(buf, (byte) 0);
                 while (left > 0) {
                     int n = (int) Math.min((long) buf.length, left);
-                    Arrays.fill(buf, 0, n, (byte) 0);
                     out.write(buf, 0, n);
                     crc.update(buf, 0, n);
                     left -= n;
+                    if (cb != null) cb.onProgress(outBlocks * blkSize + outputBytes - left, totalBlks * blkSize);
                 }
             } else if (type == 0xCAC4) { // CRC32
                 if (dataLen != 4 || chunkBlocks != 0) throw new IOException("sparse CRC32 chunk 异常");
@@ -164,6 +172,10 @@ public final class SuperImage {
     // ---------------- LP 解析 ----------------
 
     public static Info parse(File file) {
+        return parse(file, null);
+    }
+
+    public static Info parse(File file, Availability availability) {
         Info info = new Info();
         try (RandomAccessFile f = new RandomAccessFile(file, "r")) {
             long fileLen = f.length();
@@ -173,6 +185,7 @@ public final class SuperImage {
                 return info;
             }
             f.seek(4096);
+            if (availability != null) availability.await(4096, 52);
             byte[] geom = new byte[52];
             f.readFully(geom);
             if (le32(geom, 0) != GEOM_MAGIC) {
@@ -199,6 +212,7 @@ public final class SuperImage {
             for (long off : metadataOffsets) {
                 if (off + 128 > fileLen) continue;
                 f.seek(off);
+                if (availability != null) availability.await(off, 128);
                 byte[] hdr = new byte[128];
                 f.readFully(hdr);
                 if (le32(hdr, 0) != META_MAGIC) continue;
@@ -208,6 +222,7 @@ public final class SuperImage {
                         || tablesSize > maxSize - headerSize || off + headerSize + tablesSize > fileLen) continue;
                 if ((hdr[4] & 0xff) != 10 || hdr[5] != 0) continue;
                 f.seek(off);
+                if (availability != null) availability.await(off, headerSize);
                 hdr = new byte[headerSize];
                 f.readFully(hdr);
                 byte[] headerChecksum = Arrays.copyOfRange(hdr, 12, 44);
@@ -220,6 +235,7 @@ public final class SuperImage {
                         || !tableFits(partOff, partNum, partEsz, tablesSize)
                         || !tableFits(extOff, extNum, extEsz, tablesSize)) continue;
                 f.seek(off + headerSize);
+                if (availability != null) availability.await(off + headerSize, tablesSize);
                 byte[] tables = new byte[tablesSize];
                 f.readFully(tables);
                 if (!Arrays.equals(Arrays.copyOfRange(hdr, 48, 80), sha256(tables))) continue;
@@ -296,7 +312,11 @@ public final class SuperImage {
     }
 
     public static InputStream openPartition(File file, Partition p) throws IOException {
-        return new ExtentInputStream(file, p);
+        return openPartition(file, p, null);
+    }
+
+    public static InputStream openPartition(File file, Partition p, Availability availability) throws IOException {
+        return new ExtentInputStream(file, p, availability);
     }
 
     private static final class ExtentInputStream extends InputStream {
@@ -305,10 +325,12 @@ public final class SuperImage {
         private int idx = 0;
         private long pos = 0;
         private boolean needSeek = true;
+        private final Availability availability;
 
-        ExtentInputStream(File file, Partition p) throws IOException {
+        ExtentInputStream(File file, Partition p, Availability availability) throws IOException {
             this.exts = p.extents;
             this.raf = new RandomAccessFile(file, "r");
+            this.availability = availability;
         }
 
         @Override
@@ -333,6 +355,7 @@ public final class SuperImage {
                 if (e[2] == 1) {
                     Arrays.fill(b, off, off + n, (byte) 0);
                 } else {
+                    if (availability != null) availability.await(e[0] + pos, n);
                     if (needSeek) {
                         raf.seek(e[0] + pos);
                         needSeek = false;
