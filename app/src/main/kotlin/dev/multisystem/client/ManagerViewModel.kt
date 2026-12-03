@@ -25,6 +25,11 @@ import java.util.Date
 import java.util.Locale
 
 internal enum class ManagerMode(val title: String) { Standard("默认模式"), Compatibility("伪回锁模式") }
+
+/** 界面风格。目前只保留 Material 3 组件栈。 */
+internal enum class UiStyle(val title: String) {
+    Material3("Material 3"),
+}
 internal data class Confirmation(val title: String, val message: String, val action: String, val slot: String = "")
 
 /** UI state is independent of either component library. Root operations remain in the Java backend. */
@@ -46,6 +51,10 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
     var themeMode by mutableStateOf(loadTheme())
         private set
     var accent by mutableStateOf(prefs.getInt("accent_color", 0xff2196f3.toInt()))
+        private set
+    var uiStyle by mutableStateOf(UiStyle.Material3)
+        private set
+    var paletteStyle by mutableStateOf(prefs.getString("palette_style", "Expressive") ?: "Expressive")
         private set
     var snapshot by mutableStateOf<MultiSystemBackend.Snapshot?>(null)
         private set
@@ -139,6 +148,12 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
             "$summary\n不会改变 Bootloader 的真实锁定状态。", action)
     }
     fun setTheme(value: Int) { themeMode = value; prefs.edit().putInt("theme", value).apply() }
+    fun updatePaletteStyle(value: String) {
+        paletteStyle = value
+        prefs.edit().putString("palette_style", value).apply()
+    }
+
+
     fun updateAccent(value: Int) { accent = value or 0xff000000.toInt(); prefs.edit().putInt("accent_color", accent).apply() }
     fun setSlot(value: String) {
         val accepted = UiInputRules.filterSlot(value)
