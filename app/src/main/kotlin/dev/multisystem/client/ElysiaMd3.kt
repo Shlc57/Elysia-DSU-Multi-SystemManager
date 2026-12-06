@@ -380,7 +380,7 @@ internal fun Md3Field(value: String, label: String, onValueChange: (String) -> U
         singleLine = true,
         shape = RoundedCornerShape(SectionCorner),
         keyboardOptions = KeyboardOptions(
-            keyboardType = if (number) KeyboardType.Decimal else KeyboardType.Text,
+            keyboardType = if (number) KeyboardType.Decimal else KeyboardType.Ascii,
             autoCorrectEnabled = false,
         ),
         modifier = Modifier.fillMaxWidth(),
@@ -399,11 +399,7 @@ internal fun Md3Swatch(value: Int, selected: Boolean, onClick: () -> Unit) {
 
 @Composable
 internal fun Md3Progress(fraction: Float) {
-    if (fraction < 0f) {
-        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-    } else {
-        LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
-    }
+    LinearProgressIndicator(progress = { fraction.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
 }
 
 @Composable
@@ -469,8 +465,7 @@ internal fun Md3ChoiceDialog(visible: Boolean, title: String, values: List<Strin
 /** 对话框架对齐参考实现的设置选择框：surfaceContainerHigh 面板、extraLarge 圆角、居中标题、右对齐操作。 */
 @Composable
 internal fun Md3Dialog(visible: Boolean, title: String?, message: String?, confirmLabel: String,
-                       cancelLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit,
-                       confirmEnabled: Boolean = true, content: (@Composable () -> Unit)? = null) {
+                       cancelLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     if (!visible) return
     Dialog(onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -490,15 +485,11 @@ internal fun Md3Dialog(visible: Boolean, title: String?, message: String?, confi
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.fillMaxWidth())
                 }
-                if (content != null) {
-                    Spacer(Modifier.height(12.dp))
-                    content()
-                }
                 Row(Modifier.fillMaxWidth().padding(top = 20.dp),
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = onDismiss) { Text(cancelLabel) }
-                    TextButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmLabel) }
+                    TextButton(onClick = onConfirm) { Text(confirmLabel) }
                 }
             }
         }

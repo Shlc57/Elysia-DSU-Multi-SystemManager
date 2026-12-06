@@ -1,29 +1,38 @@
 package dev.multisystem.client;
 
 import java.util.Locale;
+import java.util.ArrayDeque;
 
 /** Measures real output bytes; unknown sizes stay indeterminate and completion is never inferred. */
 final class InstallProgressMetrics {
     private final long started;
-    private long sampledAt;
-    private long sampledBytes;
+    private static final long WINDOW_NANOS = 3_000_000_000L;
+    private final ArrayDeque<long[]> samples = new ArrayDeque<>();
     private double speed;
 
-    InstallProgressMetrics(long nowNanos) { started = sampledAt = nowNanos; }
+    InstallProgressMetrics(long nowNanos) { started = nowNanos; resetStage(nowNanos); }
 
     synchronized void resetStage(long nowNanos) {
-        sampledAt = nowNanos;
-        sampledBytes = 0;
+        samples.clear();
+        samples.add(new long[]{nowNanos, 0});
         speed = 0;
     }
 
     synchronized String[] describe(long done, long total, long nowNanos, boolean finished) {
-        long delta = nowNanos - sampledAt;
-        if (delta >= 250_000_000L) {
-            double measured = Math.max(0, done - sampledBytes) * 1_000_000_000d / delta;
-            speed = measured == 0 ? 0 : speed == 0 ? measured : speed * 0.65 + measured * 0.35;
-            sampledAt = nowNanos;
-            sampledBytes = done;
+        long[] latest = samples.peekLast();
+        if (done < latest[1]) resetStage(nowNanos);
+        if (nowNanos - samples.peekLast()[0] >= 250_000_000L) {
+            samples.add(new long[]{nowNanos, done});
+            while (samples.size() > 2) {
+                long[] oldest = samples.removeFirst();
+                if (samples.peekFirst()[0] > nowNanos - WINDOW_NANOS) {
+                    samples.addFirst(oldest);
+                    break;
+                }
+            }
+            long[] first = samples.peekFirst();
+            long delta = nowNanos - first[0];
+            speed = delta > 0 ? Math.max(0, done - first[1]) * 1_000_000_000d / delta : 0;
         }
         String data = bytes(done) + (total > 0 ? " / " + bytes(total) : " 已处理");
         if (!finished && speed > 0) data += "  ·  " + bytes((long) speed) + "/s";

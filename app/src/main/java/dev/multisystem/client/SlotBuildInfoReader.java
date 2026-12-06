@@ -3,6 +3,7 @@ package dev.multisystem.client;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.ArrayList;
 
 /** Invokes a bounded root probe; an unavailable optional build date must never hide a slot. */
 final class SlotBuildInfoReader {
@@ -14,12 +15,15 @@ final class SlotBuildInfoReader {
         this.apkPath = apkPath;
     }
 
-    void populate(List<SystemSlot> slots) {
-        if (slots.isEmpty()) return;
-        StringBuilder command = new StringBuilder("mount --make-rprivate / || exit 1; CLASSPATH=")
+    String populate(List<SystemSlot> slots) {
+        List<SystemSlot> completed = new ArrayList<>();
+        for (SystemSlot slot : slots) if (slot.bootable || slot.active) completed.add(slot);
+        if (completed.isEmpty()) return "";
+        // Android toybox needs both source and target even for propagation-only mounts.
+        StringBuilder command = new StringBuilder("mount -o rprivate none / || exit 1; CLASSPATH=")
                 .append(CommandRunner.quote(apkPath))
                 .append(" app_process /system/bin dev.multisystem.client.SlotBuildInfoProbe");
-        for (SystemSlot slot : slots) command.append(' ').append(CommandRunner.quote(slot.id));
+        for (SystemSlot slot : completed) command.append(' ').append(CommandRunner.quote(slot.id));
         try {
             CommandRunner.Result result = runner.root("unshare", "-m", "sh", "-c", command.toString());
             Map<String, Long> times = new HashMap<>();
@@ -34,8 +38,15 @@ final class SlotBuildInfoReader {
                 SystemSlot slot = slots.get(i);
                 if (times.containsKey(slot.id)) slots.set(i, slot.withBuildTime(times.get(slot.id)));
             }
-        } catch (Exception ignored) {
-            // Device/kernel restrictions affect only the optional date, not DSU management.
+            List<String> missing = new ArrayList<>();
+            for (SystemSlot slot : completed) if (!times.containsKey(slot.id)) missing.add(slot.id);
+            if (missing.isEmpty()) return "";
+            String output = result.output.length() > 2400 ? result.output.substring(result.output.length() - 2400) : result.output;
+            return "构建时间读取未完成（" + String.join("、", missing) + "，退出码 " + result.exitCode + "）：\n"
+                    + (output.isEmpty() ? "探测程序没有返回构建属性。" : output);
+        } catch (Exception error) {
+            // Keep optional metadata errors in Settings logs without hiding installed systems.
+            return "构建时间读取失败：" + error;
         }
     }
 }

@@ -16,8 +16,9 @@ android {
         // COUI 组件库基线为 Android 12（API 31）
         minSdk 31
         targetSdk 35
-        versionCode 29
-        versionName "0.2.9"
+        versionCode 30
+        versionName "0.3.0"
+        testInstrumentationRunner "dev.multisystem.client.ImageImportInstrumentation"
     }
 
     compileOptions {
@@ -43,6 +44,7 @@ android {
             signingConfig signingConfigs.elysiaDebug
         }
         release {
+            signingConfig signingConfigs.elysiaDebug
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
@@ -64,6 +66,7 @@ dependencies {
     implementation "com.materialkolor:material-kolor-material3:6.0.0"
     implementation "io.github.itoseo:coui:0.0.1-alpha24"
     implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0"
+    implementation "org.apache.commons:commons-compress:1.28.0"
     testImplementation "junit:junit:4.13.2"
 }
 
@@ -72,3 +75,11 @@ tasks.register("prepareLicenseAssets", Copy) {
     into rootProject.layout.buildDirectory.dir("license-assets")
 }
 tasks.named("preBuild") { dependsOn "prepareLicenseAssets" }
+
+tasks.register("exportReleaseApk", Copy) {
+    dependsOn "packageRelease"
+    from(layout.buildDirectory.file("outputs/apk/release/app-release.apk"))
+    into(rootProject.layout.projectDirectory.dir("output"))
+    rename { "Elysia-MultiSystem-${android.defaultConfig.versionName}-release.apk" }
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy "exportReleaseApk" }

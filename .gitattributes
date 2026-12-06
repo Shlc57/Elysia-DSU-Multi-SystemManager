@@ -1,2 +1,4 @@
 *.bat text eol=crlf whitespace=cr-at-eol
 gradlew text eol=lf
+# Keep the pinned self-extracting bundle byte-for-byte identical on Windows.
+app/src/main/assets/dsu-permissive-v0.7.0.sh -text

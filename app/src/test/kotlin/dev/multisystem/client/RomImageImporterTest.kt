@@ -36,6 +36,39 @@ class RomImageImporterTest {
         }
     }
 
+    @Test fun grantedZipHandleWorksWhenTheArchivePathCannotBeReopened() {
+        val payload = ByteArray(512 * 1024) { (it % 127).toByte() }
+        val archive = zip("system.img" to payload)
+        val source = SeekableImage.open(archive)
+        val staging = temporary.newFolder()
+        try {
+            assertTrue(archive.delete())
+            RomImageImporter.fromSeekable(source, "rom.zip", staging, null).use { rom ->
+                assertTrue(staging.listFiles()!!.isEmpty())
+                val output = ByteArrayOutputStream()
+                rom.partitions.first().image.writeTo(output)
+                assertArrayEquals(payload, output.toByteArray())
+            }
+            assertThrows(IOException::class.java) { source.openStream().read() }
+        } finally { source.close() }
+    }
+
+    @Test fun grantedRawSuperHandleReadsExtentsWithoutReopeningItsPath() {
+        val payload = ByteArray(4096) { (it % 127).toByte() }
+        val file = temporary.newFile().apply { writeBytes(superFixture(payload)) }
+        val source = SeekableImage.open(file)
+        val staging = temporary.newFolder()
+        try {
+            assertTrue(file.delete())
+            RomImageImporter.fromSeekable(source, "super.img", staging, null).use { rom ->
+                assertTrue(staging.listFiles()!!.isEmpty())
+                val output = ByteArrayOutputStream()
+                rom.partitions.first().image.writeTo(output)
+                assertArrayEquals(payload, output.toByteArray())
+            }
+        } finally { source.close() }
+    }
+
     @Test fun rejectsUnsafeZipPathsDuplicatePartitionsAndMixedSuperBeforeWriting() {
         listOf(
             arrayOf("../system.img" to ByteArray(512)),
@@ -75,12 +108,12 @@ class RomImageImporterTest {
 
     @Test fun installCommandStreamsStdinWithoutAnIntermediateRootImage() {
         val command = MultiSystemBackend.buildInstallCommand("测试_2", "system", 4096, 1024L * 1024 * 1024)
-        assertTrue(command.startsWith("exec gsi_tool install "))
+        assertTrue(command.startsWith("set -o pipefail; cat | gsi_tool install "))
         assertTrue(command.contains("--gsi-size=4096"))
         assertTrue(command.contains("--partition-name 'system'"))
         assertTrue(command.endsWith("--no-reboot"))
         assertFalse(command.contains("/data/local/tmp"))
-        assertFalse(command.contains("cat "))
+        assertFalse(command.contains("cat >"))
         assertThrows(IllegalArgumentException::class.java) {
             MultiSystemBackend.buildInstallCommand("safe; reboot", "system", 4096, 1024)
         }

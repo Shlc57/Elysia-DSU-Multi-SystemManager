@@ -10,6 +10,12 @@
 These libraries are used as Gradle dependencies. KernelSU manager source is not copied into this app.
 Apache-2.0 license: https://www.apache.org/licenses/LICENSE-2.0
 
+## Archive reading
+
+- Apache Commons Compress 1.28.0 and its Apache Commons IO / Codec / Lang dependencies: Apache-2.0, The Apache Software Foundation. https://commons.apache.org/proper/commons-compress/
+
+Used to read ZIP/ZIP64 directories and entries from an already authorized seekable file descriptor, without reopening a filesystem path.
+
 ## Bundled DSU-Permissive tool
 
 The APK includes the upstream DSU-Permissive 0.7.0 Android flasher release asset unchanged as an asset.

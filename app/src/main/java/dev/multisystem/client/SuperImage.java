@@ -11,7 +11,6 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
@@ -176,18 +175,26 @@ public final class SuperImage {
     }
 
     public static Info parse(File file, Availability availability) {
+        try (SeekableImage source = SeekableImage.open(file)) { return parse(source, availability); }
+        catch (IOException error) {
+            Info info = new Info();
+            info.error = "解析失败：" + error.getMessage();
+            return info;
+        }
+    }
+
+    static Info parse(SeekableImage source, Availability availability) {
         Info info = new Info();
-        try (RandomAccessFile f = new RandomAccessFile(file, "r")) {
-            long fileLen = f.length();
+        try {
+            long fileLen = source.sizeBytes;
             info.sourceSize = fileLen;
             if (fileLen < 12288 + 128) {
                 info.error = "文件太小，不是 super.img";
                 return info;
             }
-            f.seek(4096);
             if (availability != null) availability.await(4096, 52);
             byte[] geom = new byte[52];
-            f.readFully(geom);
+            source.readFully(4096, geom);
             if (le32(geom, 0) != GEOM_MAGIC) {
                 info.error = "不是 super.img（geometry magic 不符）";
                 return info;
@@ -211,20 +218,18 @@ public final class SuperImage {
             }
             for (long off : metadataOffsets) {
                 if (off + 128 > fileLen) continue;
-                f.seek(off);
                 if (availability != null) availability.await(off, 128);
                 byte[] hdr = new byte[128];
-                f.readFully(hdr);
+                source.readFully(off, hdr);
                 if (le32(hdr, 0) != META_MAGIC) continue;
                 int headerSize = le32(hdr, 8);
                 int tablesSize = le32(hdr, 44);
                 if (headerSize < 128 || headerSize > 4096 || tablesSize <= 0
                         || tablesSize > maxSize - headerSize || off + headerSize + tablesSize > fileLen) continue;
                 if ((hdr[4] & 0xff) != 10 || hdr[5] != 0) continue;
-                f.seek(off);
                 if (availability != null) availability.await(off, headerSize);
                 hdr = new byte[headerSize];
-                f.readFully(hdr);
+                source.readFully(off, hdr);
                 byte[] headerChecksum = Arrays.copyOfRange(hdr, 12, 44);
                 byte[] headerForHash = hdr.clone();
                 Arrays.fill(headerForHash, 12, 44, (byte) 0);
@@ -234,10 +239,9 @@ public final class SuperImage {
                 if (partEsz < 52 || extEsz < 24 || partNum < 0 || extNum < 0
                         || !tableFits(partOff, partNum, partEsz, tablesSize)
                         || !tableFits(extOff, extNum, extEsz, tablesSize)) continue;
-                f.seek(off + headerSize);
                 if (availability != null) availability.await(off + headerSize, tablesSize);
                 byte[] tables = new byte[tablesSize];
-                f.readFully(tables);
+                source.readFully(off + headerSize, tables);
                 if (!Arrays.equals(Arrays.copyOfRange(hdr, 48, 80), sha256(tables))) continue;
 
                 ArrayList<String> names = new ArrayList<>();
@@ -257,8 +261,8 @@ public final class SuperImage {
                     long sectors = le64(tables, o);
                     int type = le32(tables, o + 8);
                     long dataSector = le64(tables, o + 12);
-                    long source = Integer.toUnsignedLong(le32(tables, o + 20));
-                    exts.add(new long[]{sectors, type, dataSector, source});
+                    long blockDevice = Integer.toUnsignedLong(le32(tables, o + 20));
+                    exts.add(new long[]{sectors, type, dataSector, blockDevice});
                 }
                 ArrayList<Partition> candidatePartitions = new ArrayList<>();
                 HashSet<String> usedNames = new HashSet<>();
@@ -316,20 +320,25 @@ public final class SuperImage {
     }
 
     public static InputStream openPartition(File file, Partition p, Availability availability) throws IOException {
-        return new ExtentInputStream(file, p, availability);
+        return new ExtentInputStream(SeekableImage.open(file), p, availability, true);
+    }
+
+    static InputStream openPartition(SeekableImage source, Partition p, Availability availability) {
+        return new ExtentInputStream(source, p, availability, false);
     }
 
     private static final class ExtentInputStream extends InputStream {
         private final ArrayList<long[]> exts;
-        private RandomAccessFile raf;
+        private final SeekableImage source;
+        private final boolean ownsSource;
         private int idx = 0;
         private long pos = 0;
-        private boolean needSeek = true;
         private final Availability availability;
 
-        ExtentInputStream(File file, Partition p, Availability availability) throws IOException {
+        ExtentInputStream(SeekableImage source, Partition p, Availability availability, boolean ownsSource) {
             this.exts = p.extents;
-            this.raf = new RandomAccessFile(file, "r");
+            this.source = source;
+            this.ownsSource = ownsSource;
             this.availability = availability;
         }
 
@@ -348,7 +357,6 @@ public final class SuperImage {
                 if (pos >= e[1]) {
                     idx++;
                     pos = 0;
-                    needSeek = true;
                     continue;
                 }
                 int n = (int) Math.min((long) len, e[1] - pos);
@@ -356,11 +364,9 @@ public final class SuperImage {
                     Arrays.fill(b, off, off + n, (byte) 0);
                 } else {
                     if (availability != null) availability.await(e[0] + pos, n);
-                    if (needSeek) {
-                        raf.seek(e[0] + pos);
-                        needSeek = false;
-                    }
-                    raf.readFully(b, off, n);
+                    int read = source.read(e[0] + pos, b, off, n);
+                    if (read < 0) throw new java.io.EOFException("super 分区被截断。");
+                    n = read;
                 }
                 pos += n;
                 return n;
@@ -370,7 +376,7 @@ public final class SuperImage {
 
         @Override
         public void close() throws IOException {
-            try { raf.close(); } catch (Exception ignored) { }
+            if (ownsSource) source.close();
         }
     }
 

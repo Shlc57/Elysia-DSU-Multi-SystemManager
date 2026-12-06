@@ -25,6 +25,13 @@ class CommandRunner {
 
     interface StreamWriter { void writeTo(OutputStream output) throws Exception; }
 
+    static String relayRootInput(String command) {
+        // Binder checks the pipe inode label when gsid receives stdin. The ProcessBuilder
+        // pipe belongs to untrusted_app even after su; recreate it inside the root shell.
+        // pipefail preserves a relay failure even when the consumer exits successfully.
+        return "set -o pipefail; cat | " + command;
+    }
+
     Result rootWithWriter(String command, StreamWriter writer, long totalBytes,
                           ProgressListener listener, OutputListener outputListener) throws Exception {
         return execute(command, null, 60, TimeUnit.MINUTES, listener, outputListener,
@@ -163,7 +170,7 @@ class CommandRunner {
                     if (line != null) {
                         int start = 0;
                         for (int i = 0; i < keep; i++) {
-                            if (buffer[i] != '\n') continue;
+                            if (buffer[i] != '\n' && buffer[i] != '\r') continue;
                             line.write(buffer, start, i - start);
                             listener.onLine(line.toString(StandardCharsets.UTF_8.name()).trim());
                             line.reset();

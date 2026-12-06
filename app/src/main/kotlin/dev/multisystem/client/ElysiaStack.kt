@@ -21,7 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalLayoutDirection
+import kotlin.math.pow
 
 /*
  * 堆栈场景转场。生命周期交给 AnimatedContent，视觉参数对齐参考实现：
@@ -32,6 +32,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 
 private const val StackSpringStiffness = 300f
 private const val ProgressVisibility = 0.0005f
+private const val CompressScaleMin = 0.74f
+private const val CompressTranslateFraction = 0.06f
+private const val BlurMaxDp = 24f
+private const val BlurFalloffExponent = 2f
+private const val EnterRadiusDp = 28f
+private const val EnterScaleMin = 0.5f
 
 private fun stackSpring() = spring<Float>(
     stiffness = StackSpringStiffness,
@@ -48,7 +54,6 @@ internal fun StackScene(
     stack: List<Page>,
     content: @Composable (Page) -> Unit,
 ) {
-    val direction = LocalLayoutDirection.current
     AnimatedContent(
         targetState = stack.last(),
         transitionSpec = { EnterTransition.None togetherWith ExitTransition.None },
@@ -65,17 +70,36 @@ internal fun StackScene(
         val entering = remember(target) { transition.currentState == EnterExitState.PreEnter }
         Box(
             Modifier.fillMaxSize().graphicsLayer {
-                val frame = stackPageTransform(progress, entering, size.width, density, direction)
-                scaleX = frame.scale
-                scaleY = frame.scale
-                translationX = frame.translationX
-                shape = RoundedCornerShape(frame.radiusPx)
-                clip = frame.radiusPx > 0.5f
-                compositingStrategy = if (entering) androidx.compose.ui.graphics.CompositingStrategy.Auto
-                    else androidx.compose.ui.graphics.CompositingStrategy.Offscreen
-                renderEffect = if (frame.blurPx > 0.1f) RenderEffect
-                    .createBlurEffect(frame.blurPx, frame.blurPx, Shader.TileMode.CLAMP)
-                    .asComposeRenderEffect() else null
+                val p = progress.coerceIn(0f, 1f)
+                if (entering) {
+                    // 0.5 → 1：新页从右侧带回圆角推入。
+                    val scale = EnterScaleMin + (1f - EnterScaleMin) * p
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = (1f - p) * size.width
+                    val radius = EnterRadiusDp * (1f - p.pow(8f)) * density
+                    shape = RoundedCornerShape(radius)
+                    clip = radius > 0.5f
+                    // 复位上一轮可能残留的效果，否则会带着模糊进新页。
+                    renderEffect = null
+                } else {
+                    // 1 → 0.74：旧页压缩左移并模糊。
+                    val scale = CompressScaleMin + (1f - CompressScaleMin) * p
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = -(1f - p) * size.width * CompressTranslateFraction
+                    compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S &&
+                        p < 0.999f
+                    ) {
+                        val sigma = BlurMaxDp * (1f - p).pow(BlurFalloffExponent) * density
+                        if (sigma > 0.1f) {
+                            renderEffect = RenderEffect
+                                .createBlurEffect(sigma, sigma, Shader.TileMode.CLAMP)
+                                .asComposeRenderEffect()
+                        }
+                    }
+                }
             },
         ) { content(target) }
     }

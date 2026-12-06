@@ -24,10 +24,21 @@ class InstallProgressMetricsTest {
     @Test fun stalledAllocationHasNoMisleadingSpeedOrEta() {
         val metrics = InstallProgressMetrics(0)
         metrics.describe(1024, 4096, 1_000_000_000, false)
-        val stalled = metrics.describe(1024, 4096, 3_000_000_000, false)
+        val stalled = metrics.describe(1024, 4096, 5_000_000_000, false)
         assertFalse(stalled[0].contains("/s"))
         assertFalse(stalled[1].contains("预计剩余"))
-        assertTrue(stalled[1].contains("00:03"))
+        assertTrue(stalled[1].contains("00:05"))
+    }
+
+    @Test fun shortTransferPausesDoNotFlashZeroSpeedOrDiscardTheEta() {
+        val metrics = InstallProgressMetrics(0)
+        metrics.describe(1024 * 1024, 8 * 1024 * 1024, 1_000_000_000, false)
+        val pause = metrics.describe(1024 * 1024, 8 * 1024 * 1024, 1_500_000_000, false)
+        assertTrue(pause[0].contains("/s"))
+        assertTrue(pause[1].contains("预计剩余"))
+        metrics.describe(3 * 1024 * 1024, 8 * 1024 * 1024, 2_000_000_000, false)
+        val recovered = metrics.describe(3 * 1024 * 1024, 8 * 1024 * 1024, 2_500_000_000, false)
+        assertTrue(recovered[0].contains("/s"))
     }
 
     @Test fun stageResetPreservesOverallTimeAndFinishedStateHidesEta() {

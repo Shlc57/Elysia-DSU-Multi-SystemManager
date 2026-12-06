@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Build the Compose app with Gradle, preserving the Elysia signing identity."""
+"""Build and verify the signed release APK, preserving the Elysia signing identity."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import zipfile
 
@@ -44,12 +43,13 @@ def main():
     if not bundle.is_file() or bundle.stat().st_size != BUNDLE_BYTES or hashlib.sha256(bundle.read_bytes()).hexdigest() != BUNDLE_SHA256:
         parser.error("Bundled DSU compatibility tool is missing or does not match the reviewed v0.7.0 checksum.")
     gradle = ROOT / ("gradlew.bat" if os.name == "nt" else "gradlew")
-    subprocess.run([str(gradle), ":app:assembleDebug", ":app:testDebugUnitTest", "--console=plain"],
+    subprocess.run([str(gradle), ":app:testDebugUnitTest", ":app:assembleRelease", "--console=plain"],
                    cwd=ROOT, env=env, check=True)
     output = ROOT / "output"
     output.mkdir(exist_ok=True)
-    artifact = output / f"Elysia-MultiSystem-{version}-debug.apk"
-    shutil.copy2(ROOT / "app/build/outputs/apk/debug/app-debug.apk", artifact)
+    artifact = output / f"Elysia-MultiSystem-{version}-release.apk"
+    if not artifact.is_file():
+        parser.error("Release APK was not exported to output/")
     with zipfile.ZipFile(artifact) as apk:
         packaged_bundle = apk.read(f"assets/{BUNDLE_NAME}")
     if len(packaged_bundle) != BUNDLE_BYTES or hashlib.sha256(packaged_bundle).hexdigest() != BUNDLE_SHA256:
@@ -73,7 +73,7 @@ def main():
         "ui": "Kotlin / Compose / Material 3 / COUI-Kit / MaterialKolor 6", "build": "Gradle",
         "compatibilityBundleSha256": BUNDLE_SHA256,
         "signing": "Elysia development key", "sha256": digest, "apkBytes": artifact.stat().st_size,
-        "validation": "Unit tests, bundled script hash, APK signature and alignment; no device write or reboot performed"
+        "validation": "Unit tests, release build, bundled script hash, APK signature and alignment; no device write or reboot performed"
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"APK ready: {artifact} ({artifact.stat().st_size} bytes)")
 

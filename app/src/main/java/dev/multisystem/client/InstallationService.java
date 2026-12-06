@@ -176,7 +176,7 @@ public final class InstallationService extends Service {
             closePrepared();
             deleteTemporary(operationDirectory);
             recordOperation("镜像准备错误：" + error.getMessage());
-            finish(Phase.FAILED, "镜像准备失败：" + error.getMessage());
+            finish(Phase.FAILED, "镜像准备失败，详情见设置中的安装日志。");
         }
     }
 
@@ -251,14 +251,21 @@ public final class InstallationService extends Service {
                     updateNotification(message, progressPercent);
                     publish();
                 }
+
+                @Override public void onAllocationProgress(String label) {
+                    if (partitionSent > 0) return;
+                    message = label;
+                    updateNotification(message, progressPercent);
+                    publish();
+                }
             });
             progressPercent = 100;
             recordOperation("所有分区写入完成：" + slotName);
             finish(Phase.SUCCEEDED, "多分区安装完成：" + slotName + "。可选择单次启动。");
         } catch (Exception error) {
-            recordOperation("安装错误：" + error.getMessage());
-            finish(Phase.FAILED, "安装未完成：" + error.getMessage()
-                    + "\n若已创建槽位，将保留未完成标记，请回主系统检查日志。");
+            recordOperation("安装错误：" + error.getMessage()
+                    + "\n若已创建槽位，将保留未完成标记，不会覆盖或删除已有槽位。");
+            finish(Phase.FAILED, "安装未完成，详情见设置中的安装日志。");
         } finally {
             closePrepared();
             deleteTemporary(operationDirectory);

@@ -48,10 +48,18 @@ final class MultiSystemBackend {
         final boolean oneShotBoot;
         final long freeBytes;
         final List<SystemSlot> slots;
+        final String buildInfoDiagnostic;
 
         Snapshot(boolean rootGranted, boolean gsiToolAvailable, String gsiToolPath,
                  String activeSlot, String runningSlot, boolean runningDsu,
                  boolean oneShotBoot, long freeBytes, List<SystemSlot> slots) {
+            this(rootGranted, gsiToolAvailable, gsiToolPath, activeSlot, runningSlot, runningDsu,
+                    oneShotBoot, freeBytes, slots, "");
+        }
+
+        Snapshot(boolean rootGranted, boolean gsiToolAvailable, String gsiToolPath,
+                 String activeSlot, String runningSlot, boolean runningDsu,
+                 boolean oneShotBoot, long freeBytes, List<SystemSlot> slots, String buildInfoDiagnostic) {
             this.rootGranted = rootGranted;
             this.gsiToolAvailable = gsiToolAvailable;
             this.gsiToolPath = gsiToolPath;
@@ -61,6 +69,7 @@ final class MultiSystemBackend {
             this.oneShotBoot = oneShotBoot;
             this.freeBytes = freeBytes;
             this.slots = slots;
+            this.buildInfoDiagnostic = buildInfoDiagnostic;
         }
 
         boolean ready() { return rootGranted && gsiToolAvailable; }
@@ -86,6 +95,7 @@ final class MultiSystemBackend {
                                  long aggregateBytes, long totalBytes);
         void onPartitionCompleted(String partition, int index, int count,
                                    long aggregateBytes, long totalBytes);
+        default void onAllocationProgress(String label) { }
         default void onFinalizing() { }
     }
 
@@ -161,9 +171,9 @@ final class MultiSystemBackend {
                     "INSTALL_INCOMPLETE", item.partitions, item.sizeBytes, item.active,
                     item.selected, false, item.dataIsolated));
         }
-        if (includeBuildInfo && buildInfo != null) buildInfo.populate(slots);
+        String diagnostic = includeBuildInfo && buildInfo != null ? buildInfo.populate(slots) : "";
         return new Snapshot(true, true, path, selected, runningSlot, running, oneShotBoot,
-                freeBytes, slots);
+                freeBytes, slots, diagnostic);
     }
 
     String install(String slot, List<PartitionImage> images, long userdataBytes,
@@ -196,17 +206,15 @@ final class MultiSystemBackend {
             throw new IllegalStateException("剩余 /data 空间不足以创建多分区 DSU（分区镜像、userdata、剩余 super 缓存和余量）。");
         }
         for (SystemSlot item : current.slots) {
-            if (item.id.equals(slot)) throw new IllegalStateException("该槽位已存在，请换一个槽位名称。");
+            if (item.id.equals(slot) && !canResumeUserdataOnly(item)) {
+                throw new IllegalStateException("该槽位已存在，请换一个槽位名称。");
+            }
         }
 
         String installPath = DATA_ROOT + "/" + slot;
-        String metaPath = META_ROOT + "/" + slot;
+        requireSuccess(runner.root("sh", "-c", buildStaleMappingCleanupScript()));
         CommandRunner.Result preflight = runner.root("sh", "-c",
-                "if [ -e " + CommandRunner.quote(installPath) + " ] || [ -e " + CommandRunner.quote(metaPath) + " ]; then echo ERR_SLOT_EXISTS; exit 9; fi; "
-                        + "command -v gsi_tool >/dev/null 2>&1 || { echo ERR_NO_GSI_TOOL; exit 8; }; "
-                        + "mkdir -p " + CommandRunner.quote(DATA_ROOT) + "; "
-                        + "mkdir " + CommandRunner.quote(installPath) + " || exit 9; "
-                        + "touch " + CommandRunner.quote(installPath + "/.elysia-installing") + " || exit 7; echo PREFLIGHT_OK");
+                buildInstallPreflightScript(slot, userdataBytes));
         if (preflight.exitCode != 0) {
             if (preflight.output.contains("ERR_SLOT_EXISTS")) throw new IllegalStateException("该槽位已存在；没有覆盖旧系统。");
             throw new IllegalStateException(preflight.output.isEmpty() ? "设备缺少 gsi_tool。" : preflight.output);
@@ -225,7 +233,7 @@ final class MultiSystemBackend {
                 CommandRunner.ProgressListener transfer = progress == null ? null
                         : (sent, total) -> progress.onPartitionProgress(item.partition, sent,
                                 item.image.sizeBytes, aggregateBefore + sent, totalImageBytes);
-                CommandRunner.Result result = installPartition(slot, item, userdataBytes, transfer);
+                CommandRunner.Result result = installPartition(slot, item, userdataBytes, transfer, progress);
                 if (result.exitCode != 0) throw installationError(item.partition, result);
                 completedBytes += item.image.sizeBytes;
                 operationLog.append(item.partition).append(": ").append(result.output).append('\n');
@@ -259,10 +267,58 @@ final class MultiSystemBackend {
         return operationLog.toString();
     }
 
+    static boolean canResumeUserdataOnly(SystemSlot slot) {
+        return !slot.active && !slot.bootable && "INSTALL_INCOMPLETE".equals(slot.state) && slot.partitions.isEmpty();
+    }
+
+    static String buildStaleMappingCleanupScript() {
+        StringBuilder names = new StringBuilder("userdata_gsi");
+        for (String partition : PARTITION_ORDER) names.append(' ').append(partition).append("_gsi");
+        return "set -e; [ \"$(getprop ro.gsid.image_running)\" != 1 ] || exit 12; "
+                + "[ -z \"$(pidof gsi_tool)\" ] || { echo ERR_INSTALL_BUSY; exit 12; }; "
+                + "for name in " + names + "; do prop=gsid.mapped_image.$name; "
+                + "[ -n \"$(getprop \"$prop\")\" ] || continue; "
+                + "[ ! -e \"/dev/block/mapper/$name\" ] || { echo ERR_IMAGE_BUSY:$name; exit 12; }; "
+                + "for dm in /sys/block/dm-*/dm/name; do [ -r \"$dm\" ] || continue; "
+                + "[ \"$(cat \"$dm\")\" != \"$name\" ] || { echo ERR_IMAGE_BUSY:$name; exit 12; }; done; "
+                + "for status in /metadata/gsi/dsu/*/\"$name.status\"; do "
+                + "[ ! -e \"$status\" ] || { echo ERR_MAPPING_STATUS_EXISTS:$name; exit 12; }; done; "
+                + "setprop \"$prop\" '' || exit 12; echo CLEARED_STALE_MAPPING:$name; done";
+    }
+
+    static String buildInstallPreflightScript(String slot, long userdataBytes) {
+        requireSlotId(slot);
+        String data = CommandRunner.quote(DATA_ROOT + "/" + slot);
+        String meta = CommandRunner.quote(META_ROOT + "/" + slot);
+        StringBuilder images = new StringBuilder();
+        for (String partition : PARTITION_ORDER) images.append(" \"$D\"/").append(partition).append("_gsi.img*");
+        return "set -e; D=" + data + "; M=" + meta + "; "
+                + "command -v gsi_tool >/dev/null 2>&1 || { echo ERR_NO_GSI_TOOL; exit 8; }; "
+                + "if [ -e \"$D\" ] || [ -e \"$M\" ]; then "
+                + "[ ! -L \"$D\" ] && [ ! -L \"$M\" ] && [ -f \"$D/.elysia-installing\" ] "
+                + "&& [ ! -e \"$M/complete\" ] || { echo ERR_SLOT_EXISTS; exit 9; }; "
+                + "[ \"$(cat \"$M/install_dir\" 2>/dev/null)\" = \"$D/\" ] || { echo ERR_SLOT_EXISTS; exit 9; }; "
+                + "for f in" + images + "; do [ ! -e \"$f\" ] || { echo ERR_SLOT_EXISTS; exit 9; }; done; "
+                + "bytes=0; for f in \"$D\"/userdata_gsi.img.[0-9][0-9][0-9][0-9]; do "
+                + "[ -f \"$f\" ] && [ ! -L \"$f\" ] || { echo ERR_SLOT_EXISTS; exit 9; }; "
+                + "n=$(stat -c %s \"$f\"); bytes=$((bytes+n)); done; "
+                + "[ \"$bytes\" -eq " + userdataBytes + " ] || { echo ERR_SLOT_EXISTS; exit 9; }; "
+                + "echo REUSING_UNWRITTEN_USERDATA; "
+                + "else mkdir -p " + CommandRunner.quote(DATA_ROOT) + "; mkdir \"$D\"; touch \"$D/.elysia-installing\"; fi; echo PREFLIGHT_OK";
+    }
+
     private CommandRunner.Result installPartition(String slot, PartitionImage part, long userdataBytes,
-                                                   CommandRunner.ProgressListener progress) throws Exception {
+                                                   CommandRunner.ProgressListener progress,
+                                                   InstallProgressListener stages) throws Exception {
+        String[] lastAllocation = {""};
         return runner.rootWithWriter(buildInstallCommand(slot, part.partition, part.image.sizeBytes, userdataBytes),
-                part.image::writeTo, part.image.sizeBytes, progress, null);
+                output -> ImageWritePipeline.write(part.image::writeTo, output), part.image.sizeBytes, progress, line -> {
+                    String allocation = GsiToolProgress.allocationLabel(line);
+                    if (stages != null && !allocation.isEmpty() && !allocation.equals(lastAllocation[0])) {
+                        lastAllocation[0] = allocation;
+                        stages.onAllocationProgress(allocation);
+                    }
+                });
     }
 
     static String buildInstallCommand(String slot, String partition, long bytes, long userdataBytes) {
@@ -270,9 +326,9 @@ final class MultiSystemBackend {
         if (!isSupportedPartition(partition) || bytes <= 0 || bytes > ImageSource.MAX_BYTES || bytes % 512 != 0) {
             throw new IllegalArgumentException("无效的分区或镜像大小。");
         }
-        return "exec gsi_tool install --install-dir=" + CommandRunner.quote(DATA_ROOT + "/" + slot)
+        return CommandRunner.relayRootInput("gsi_tool install --install-dir=" + CommandRunner.quote(DATA_ROOT + "/" + slot)
                 + " --gsi-size=" + bytes + " --userdata-size=" + userdataBytes
-                + " --partition-name " + CommandRunner.quote(partition) + " --no-reboot";
+                + " --partition-name " + CommandRunner.quote(partition) + " --no-reboot");
     }
 
     private IllegalStateException installationError(String partition, CommandRunner.Result result) {

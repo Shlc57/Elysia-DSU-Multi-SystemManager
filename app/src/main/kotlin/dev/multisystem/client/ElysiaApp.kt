@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -22,7 +23,7 @@ internal sealed interface Page {
     @Serializable data object About : Page
     @Serializable data object Import : Page
     @Serializable data object Sources : Page
-    @Serializable data object CompatibilityFlash : Page
+    @Serializable data object CompatibilityGuide : Page
 }
 
 private fun pageTitle(page: Page): String = when (page) {
@@ -31,23 +32,23 @@ private fun pageTitle(page: Page): String = when (page) {
     Page.About -> "关于"
     Page.Import -> "添加镜像"
     Page.Sources -> "开源项目"
-    Page.CompatibilityFlash -> "备份并刷入引导分区"
+    Page.CompatibilityGuide -> "使用说明"
 }
 
 @Composable
 internal fun ElysiaApp(
     model: ManagerViewModel,
     onFiles: () -> Unit,
+    onFolder: () -> Unit,
     onSelectionReady: (() -> Unit) -> Unit,
     onOpenUrl: (String) -> Unit,
     onJoinGroup: () -> Unit,
-    onPickBackground: () -> Unit = {},
 ) {
     var stack by remember { mutableStateOf(listOf<Page>(Page.Main)) }
     var tab by remember { mutableIntStateOf(0) }
     val page = stack.last()
 
-    // 返回时等转场收尾再切换标题与返回键。
+    // 顶栏与内容同步：返回时等转场收尾再切换标题与返回键，避免两者挤在同一帧。
     var barPage: Page by remember { mutableStateOf(Page.Main) }
     LaunchedEffect(page) {
         if (page == Page.Main && barPage != Page.Main) {
@@ -61,7 +62,6 @@ internal fun ElysiaApp(
     }
 
     fun back() {
-        if (page == Page.CompatibilityFlash && model.busy) return
         if (stack.size > 1) stack = stack.dropLast(1)
     }
 
@@ -87,16 +87,12 @@ internal fun ElysiaApp(
             StackScene(stack = stack) { target ->
                 Screen {
                     when (target) {
-                        Page.Main -> MainTabs(model, tab, ::push)
+                        Page.Main -> MainTabs(model, tab, onOpenUrl, ::push)
                         Page.Theme -> ThemeScreen(model)
                         Page.About -> AboutScreen(onOpenUrl, onJoinGroup) { push(Page.Sources) }
-                        Page.Import -> ImportScreen(model, onFiles)
+                        Page.Import -> ImportScreen(model, onFiles, onFolder)
                         Page.Sources -> SourcesScreen(onOpenUrl)
-                        Page.CompatibilityFlash -> CompatibilityFlashScreen(model) {
-                            model.resetCompatibilityFlash()
-                            stack = listOf(Page.Main)
-                            tab = 0
-                        }
+                        Page.CompatibilityGuide -> GuideScreen(onOpenUrl)
                     }
                 }
             }
@@ -105,21 +101,23 @@ internal fun ElysiaApp(
     }
 }
 
-/** 转场的缩放以条目大小为基准，内容不能反过来撑开条目。 */
+/** 导航条目必须有界：转场的缩放以条目大小为基准，内容不能反过来撑开条目。 */
 @Composable
 private fun Screen(content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize().background(LocalPageBackground.current)) { content() }
 }
 
 @Composable
-private fun MainTabs(model: ManagerViewModel, tab: Int, push: (Page) -> Unit) {
+private fun MainTabs(
+    model: ManagerViewModel,
+    tab: Int,
+    onOpenUrl: (String) -> Unit,
+    push: (Page) -> Unit,
+) {
     when {
         tab != 0 -> SettingsScreen(model, onTheme = { push(Page.Theme) }, onAbout = { push(Page.About) })
-        model.mode == ManagerMode.Compatibility -> CompatibilityScreen(model) {
-            model.resetCompatibilityFlash()
-            push(Page.CompatibilityFlash)
-            model.startCompatibilityFlash()
-        }
+        model.mode == ManagerMode.Compatibility ->
+            CompatibilityScreen(model, onOpenUrl) { push(Page.CompatibilityGuide) }
         else -> HomeScreen(model) { push(Page.Import) }
     }
 }
@@ -128,17 +126,17 @@ private fun MainTabs(model: ManagerViewModel, tab: Int, push: (Page) -> Unit) {
 private fun ConfirmationDialog(model: ManagerViewModel) {
     val request = model.confirmation
     val dismiss = { model.confirmation = null }
-    val rename = request?.action == "rename"
-    val info = request?.action == "info"
     val label = when (request?.action) {
         "switch" -> "切换并重启"
         "return" -> "回主系统"
         "delete" -> "删除"
-        "rename" -> "保存名称"
         "install" -> "安装"
+        "compatibility-flash" -> "确认刷入"
+        "compatibility-prepare" -> "仅生成补丁"
         "info" -> "知道了"
         else -> "确认"
     }
+    val info = request?.action == "info"
     ElysiaDialog(
         visible = request != null,
         title = request?.title,
@@ -147,12 +145,5 @@ private fun ConfirmationDialog(model: ManagerViewModel) {
         onConfirm = { if (info) dismiss() else model.executeConfirmation() },
         onDismiss = dismiss,
         cancelLabel = if (info) "关闭" else "取消",
-        confirmEnabled = !rename || (model.renameInput.isNotBlank() && model.renameError.isEmpty()),
-        content = if (rename) {
-            {
-                ElysiaField(model.renameInput, "新系统名称", model::updateRenameInput)
-                if (model.renameError.isNotEmpty()) ElysiaNote(model.renameError, error = true)
-            }
-        } else null,
     )
 }

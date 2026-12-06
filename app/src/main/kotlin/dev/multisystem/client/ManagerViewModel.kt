@@ -5,8 +5,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
-import android.os.Handler
-import android.os.Looper
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
@@ -37,13 +36,14 @@ internal data class Confirmation(val title: String, val message: String, val act
 internal class ManagerViewModel(application: Application, private val saved: SavedStateHandle) : AndroidViewModel(application) {
     private val app = application
     private val prefs = app.getSharedPreferences("settings", 0)
-    private val backend = MultiSystemBackend(app)
+    private val backend = MultiSystemBackend()
     private val compatibility = CompatibilityTool(app)
-    var compatibilityFlashProgress by mutableStateOf<CompatibilityFlashProgress?>(null)
+    var compatibilityPlan by mutableStateOf<CompatibilityPlan?>(null)
         private set
-    var compatibilityFlashResult by mutableStateOf<CompatibilityFlashResult?>(null)
+    var verifiedBundle by mutableStateOf(false)
         private set
-    private val mainHandler = Handler(Looper.getMainLooper())
+    var compatibilityMessage by mutableStateOf("")
+        private set
     var compatibilityOptions by mutableStateOf(CompatibilityOptions())
         private set
     var mode by mutableStateOf(if (prefs.getString("manager_mode", "standard") == "compatibility") ManagerMode.Compatibility else ManagerMode.Standard)
@@ -52,19 +52,7 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         private set
     var accent by mutableStateOf(prefs.getInt("accent_color", 0xff2196f3.toInt()))
         private set
-    /** Monet / Material You: derive the palette from the system wallpaper seed (Android 12+). */
-    var useMonet by mutableStateOf(prefs.getBoolean("use_monet", true))
-        private set
-    /** User-chosen backdrop image. Null means the solid surface. */
-    var backgroundUri by mutableStateOf(prefs.getString("background_uri", null))
-        private set
     var uiStyle by mutableStateOf(UiStyle.Material3)
-        private set
-    var glassBlur by mutableStateOf(prefs.getInt("glass_blur", 88).coerceIn(0, 100))
-        private set
-    var glassRefraction by mutableStateOf(prefs.getInt("glass_refraction", 84).coerceIn(0, 100))
-        private set
-    var glassTransparency by mutableStateOf(prefs.getInt("glass_transparency", 82).coerceIn(0, 100))
         private set
     var paletteStyle by mutableStateOf(prefs.getString("palette_style", "Expressive") ?: "Expressive")
         private set
@@ -82,14 +70,6 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         private set
     var installProgress by mutableStateOf(InstallationService.progressPercent)
         private set
-    var installProgressDetail by mutableStateOf(InstallationService.progressDetail)
-        private set
-    var installTimingDetail by mutableStateOf(InstallationService.timingDetail)
-        private set
-    var installPartitionProgress by mutableStateOf(InstallationService.partitionProgressPercent)
-        private set
-    var installProgressLabel by mutableStateOf("准备进度")
-        private set
     var confirmation by mutableStateOf<Confirmation?>(null)
     var logs by mutableStateOf(loadLogs())
         private set
@@ -99,11 +79,7 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         private set
     var slotInput by mutableStateOf(saved.get<String>("slot_input") ?: "")
         private set
-    var renameInput by mutableStateOf("")
-        private set
-    var renameError by mutableStateOf("")
-        private set
-    var userdataInput by mutableStateOf(saved.get<String>("userdata_input") ?: "")
+    var userdataInput by mutableStateOf(saved.get<String>("userdata_input") ?: "8")
         private set
     var slotError by mutableStateOf("")
         private set
@@ -114,7 +90,6 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         prefs.getInt("service_log_index", 0),
         prefs.getString("compose_terminal_operation_id", null),
     )
-    private var refreshPending = false
     val serviceListener = Runnable { syncInstallation() }
 
     val busy get() = loading || operationBusy || serviceBusy
@@ -146,42 +121,33 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
     fun updateCompatibilityOptions(value: CompatibilityOptions) {
         if (!busy) compatibilityOptions = if (!value.avb) value.copy(verity = false) else value
     }
-    fun startCompatibilityFlash() {
-        if (!busy && mode == ManagerMode.Compatibility) runCompatibilityFlash()
-    }
-    fun resetCompatibilityFlash() {
+    fun inspectCompatibility() {
         if (busy) return
-        compatibilityFlashProgress = null
-        compatibilityFlashResult = null
-    }
-
-    private fun runCompatibilityFlash() {
-        if (busy) return
-        val options = compatibilityOptions
         operationBusy = true
-        compatibilityFlashProgress = CompatibilityFlashProgress()
-        compatibilityFlashResult = null
         viewModelScope.launch {
             try {
-                val result = withContext(Dispatchers.IO) {
-                    compatibility.flash(options) { progress ->
-                        mainHandler.post {
-                            if (operationBusy) compatibilityFlashProgress = progress
-                        }
-                    }
-                }
-                compatibilityFlashProgress = result.progress
-                compatibilityFlashResult = result
-                appendLog(result.detail)
+                verifiedBundle = withContext(Dispatchers.IO) { compatibility.hasVerifiedBundle() }
+                compatibilityPlan = withContext(Dispatchers.IO) { compatibility.inspect() }
+                compatibilityMessage = "环境已检查。识别到 KMI 世代不代表模块签名及厂商符号兼容。"
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                val detail = e.message.orEmpty()
-                compatibilityFlashResult = CompatibilityFlashResult(
-                    compatibilityFlashProgress ?: CompatibilityFlashProgress(), false, detail)
-                appendLog(detail)
-            }
+            catch (e: Exception) { compatibilityPlan = null; compatibilityMessage = e.message.orEmpty() }
             finally { operationBusy = false }
         }
+    }
+    fun confirmCompatibilityPreparation(flash: Boolean) {
+        if (busy || !verifiedBundle || compatibilityPlan?.canPrepare != true) return
+        if (compatibilityOptions.avb && compatibilityPlan?.avbEnforce == true) {
+            compatibilityMessage = "存在 avb_enforce 标记，不能确认 AVB 辅助路径；不会自动删除标记。"
+            return
+        }
+        val action = if (flash) "compatibility-flash" else "compatibility-prepare"
+        val summary = "目标：${compatibilityPlan?.partition}\n" +
+            "先完整备份，再修补并校验引导镜像。\n" +
+            "SELinux：${compatibilityOptions.selinux}，AVB：${compatibilityOptions.avb}，表辅助：${compatibilityOptions.verity}\n\n" +
+            (if (flash) "确认后会将补丁写入以上 boot/init_boot 分区，随后回读校验；应用不会重启设备。请确认已有可用恢复途径。"
+            else "本次只生成补丁文件，不写引导分区。")
+        confirmation = Confirmation(if (flash) "备份、修补并刷入？" else "备份并生成引导补丁？",
+            "$summary\n不会改变 Bootloader 的真实锁定状态。", action)
     }
     fun setTheme(value: Int) { themeMode = value; prefs.edit().putInt("theme", value).apply() }
     fun updatePaletteStyle(value: String) {
@@ -189,60 +155,18 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         prefs.edit().putString("palette_style", value).apply()
     }
 
-    fun updateAccent(value: Int) {
-        accent = value or 0xff000000.toInt()
-        // Picking a colour by hand opts out of Monet, otherwise the manual choice would be ignored.
-        useMonet = false
-        prefs.edit().putInt("accent_color", accent).putBoolean("use_monet", false).apply()
-    }
-    fun setMonet(enabled: Boolean) {
-        useMonet = enabled
-        prefs.edit().putBoolean("use_monet", enabled).apply()
-    }
-    fun setBackground(uri: Uri?) {
-        backgroundUri = uri?.toString()
-        prefs.edit().putString("background_uri", backgroundUri).apply()
-        appendLog(if (backgroundUri == null) "已清空背景图" else "已设置背景图")
-    }
-    fun updateUiStyle(value: UiStyle) {
-        uiStyle = value
-        prefs.edit().putString("ui_style", value.name).apply()
-    }
-    fun updateGlassBlur(value: Int) {
-        glassBlur = value.coerceIn(0, 100)
-        prefs.edit().putInt("glass_blur", glassBlur).apply()
-    }
-    fun updateGlassRefraction(value: Int) {
-        glassRefraction = value.coerceIn(0, 100)
-        prefs.edit().putInt("glass_refraction", glassRefraction).apply()
-    }
-    fun updateGlassTransparency(value: Int) {
-        glassTransparency = value.coerceIn(0, 100)
-        prefs.edit().putInt("glass_transparency", glassTransparency).apply()
-    }
-    fun resetGlassSettings() {
-        glassBlur = 88
-        glassRefraction = 84
-        glassTransparency = 82
-        prefs.edit().putInt("glass_blur", glassBlur).putInt("glass_refraction", glassRefraction)
-            .putInt("glass_transparency", glassTransparency).apply()
-    }
+
+    fun updateAccent(value: Int) { accent = value or 0xff000000.toInt(); prefs.edit().putInt("accent_color", accent).apply() }
     fun setSlot(value: String) {
         val accepted = UiInputRules.filterSlot(value)
-        slotError = if (value != accepted) "支持中文、字母、数字和下划线，最多 48 个字符" else ""
+        slotError = if (value != accepted) "仅允许 1–48 位英文字母、数字和下划线" else ""
         slotInput = accepted
         saved["slot_input"] = accepted
-    }
-    fun updateRenameInput(value: String) {
-        val accepted = UiInputRules.filterSlot(value)
-        renameError = if (value != accepted) "支持中文、字母、数字和下划线，最多 48 个字符" else ""
-        renameInput = accepted
     }
     fun setUserdata(value: String) { userdataInput = value; saved["userdata_input"] = value }
 
     fun refresh() {
-        if (operationBusy || serviceBusy) return
-        if (loading) { refreshPending = true; return }
+        if (loading || operationBusy || serviceBusy) return
         loading = true
         viewModelScope.launch {
             try {
@@ -250,10 +174,7 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
                 error = ""
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { error = e.message.orEmpty() }
-            finally {
-                loading = false
-                if (refreshPending) { refreshPending = false; refresh() }
-            }
+            finally { loading = false }
         }
     }
 
@@ -265,7 +186,7 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
     fun validateSelection(): Boolean {
         if (busy || snapshot?.runningDsu == true) { error = "请先回主系统再选择镜像。"; return false }
         val id = MultiSystemBackend.validateSlotId(slotInput)
-        if (id == null) { slotError = "槽位名称需为 1–48 个中文、字母、数字或下划线"; return false }
+        if (id == null) { slotError = "槽位名称需为 1–48 位英文字母、数字和下划线"; return false }
         if (snapshot?.slots?.any { it.id == id } == true) { slotError = "该槽位已存在，不会覆盖旧系统"; return false }
         val bytes = UiInputRules.userdataBytes(userdataInput)
         if (bytes == null) { error = "userdata 大小需在 1–64 GiB 之间。"; return false }
@@ -283,6 +204,34 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         pendingNames = uris.map(::displayName)
         saved["image_uris"] = ArrayList(uris.map(Uri::toString))
         saved["image_names"] = ArrayList(pendingNames)
+    }
+
+    fun scanFolder(tree: Uri, onSelected: () -> Unit) {
+        if (busy) return
+        operationBusy = true
+        viewModelScope.launch {
+            try {
+                val uris = withContext(Dispatchers.IO) {
+                    val result = arrayListOf<Uri>()
+                    val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                    app.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val name = cursor.getString(1)
+                            if (MultiSystemBackend.partitionFromFilename(name) != null || RomImageImporter.isSuperImage(name)) {
+                                result.add(DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)))
+                            }
+                        }
+                    }
+                    check(result.isNotEmpty()) { "文件夹内没有支持的分区镜像。" }
+                    result
+                }
+                selected(uris)
+                onSelected()
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { error = "读取文件夹失败：${e.message}" }
+            finally { operationBusy = false }
+        }
     }
 
     fun clearSelection() {
@@ -315,36 +264,12 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         if (!busy && snapshot?.runningDsu == false && !slot.active) confirmation = Confirmation("删除副系统？",
             "删除“${slot.name}”及其数据，不可撤销。", "delete", slot.id)
     }
-    fun confirmRename(slot: SystemSlot) {
-        if (busy || snapshot?.runningDsu != false || slot.active) return
-        renameInput = slot.name
-        renameError = ""
-        confirmation = Confirmation("重命名系统", "只调整槽位名称，不会重新安装或清除系统数据。", "rename", slot.id)
-    }
     fun confirmClearLogs() { confirmation = Confirmation("清空日志？", "仅清除应用内操作记录，不修改 DSU 槽位。", "logs") }
+    fun showSafety() { confirmation = Confirmation("安全策略", "安装仅创建新命名槽；禁止在 DSU 内安装或删除。"
+        + "切槽需单次启动并明确确认。目标 ROM 启动兼容性仍需逐设备验证。", "info") }
+
     fun executeConfirmation() {
         val request = confirmation ?: return
-        if (request.action == "rename") {
-            if (renameError.isNotEmpty()) return
-            val newName = MultiSystemBackend.validateSlotId(renameInput)
-            if (newName == null) {
-                renameError = "槽位名称需为 1–48 个中文、字母、数字或下划线"
-                return
-            }
-            if (newName == request.slot) {
-                confirmation = null
-                renameError = ""
-                return
-            }
-            if (snapshot?.slots?.any { it.id == newName } == true) {
-                renameError = "该槽位名称已存在"
-                return
-            }
-            confirmation = null
-            renameError = ""
-            operation("重命名槽位 ${request.slot} 为 $newName") { backend.rename(request.slot, newName) }
-            return
-        }
         confirmation = null
         when (request.action) {
             "install" -> {
@@ -363,6 +288,22 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
             "return" -> operation("回主系统") { backend.disableAndReboot() }
             "delete" -> operation("删除槽位 ${request.slot}") { backend.delete(request.slot) }
             "logs" -> { logs = emptyList(); persistLogs() }
+            "compatibility-prepare", "compatibility-flash" -> {
+                if (busy || mode != ManagerMode.Compatibility) return
+                val options = compatibilityOptions
+                val flash = request.action == "compatibility-flash"
+                operationBusy = true
+                compatibilityMessage = if (flash) "正在备份、修补并刷写；请保持应用前台。"
+                    else "正在备份并生成补丁；不会写入引导分区，请保持应用前台。"
+                viewModelScope.launch {
+                    try {
+                        compatibilityMessage = withContext(Dispatchers.IO) { compatibility.prepare(options, flash) }
+                        appendLog(compatibilityMessage)
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { compatibilityMessage = e.message.orEmpty(); appendLog(compatibilityMessage) }
+                    finally { operationBusy = false }
+                }
+            }
         }
     }
 
@@ -391,23 +332,12 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         }
         serviceBusy = InstallationService.isBusy()
         installMessage = InstallationService.message.orEmpty()
-        installProgress = InstallationService.progressPercent.coerceIn(-1, 100)
-        installProgressDetail = InstallationService.progressDetail
-        installTimingDetail = InstallationService.timingDetail
-        installPartitionProgress = if (InstallationService.phase == InstallationService.Phase.WRITING)
-            InstallationService.partitionProgressPercent else -1
-        installProgressLabel = when (InstallationService.phase) {
-            InstallationService.Phase.PREPARING -> "准备进度"
-            InstallationService.Phase.WRITING -> "写入总进度"
-            InstallationService.Phase.FAILED -> "停止时进度"
-            else -> "进度"
-        }
+        installProgress = InstallationService.progressPercent.coerceIn(0, 100)
         if ((InstallationService.phase == InstallationService.Phase.SUCCEEDED || InstallationService.phase == InstallationService.Phase.FAILED)
             && installationSync.takeTerminal(operationId)) {
             prefs.edit().putString("compose_terminal_operation_id", installationSync.terminalOperationId).apply()
             appendLog(installMessage)
             if (InstallationService.phase == InstallationService.Phase.SUCCEEDED) clearSelection()
-            // Failed writes can leave an incomplete slot too; always reload the device's actual list.
             refresh()
         }
     }

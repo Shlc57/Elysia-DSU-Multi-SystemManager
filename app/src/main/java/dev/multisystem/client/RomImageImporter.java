@@ -24,8 +24,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.zip.GZIPInputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
+import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
+import org.apache.commons.compress.archivers.zip.ZipFile;
 
 /** Import only an explicit set of DSU partition images; never use archive paths as output paths. */
 final class RomImageImporter {
@@ -105,38 +105,15 @@ final class RomImageImporter {
         report(progress, "正在读取镜像目录和分区头…", 0, -1);
         ParcelFileDescriptor descriptor = openSeekable(uri);
         if (descriptor != null) {
+            SeekableImage source = null;
             try {
-                File source = new File("/proc/self/fd/" + descriptor.getFd());
-                PreparedRom rom;
-                if (displayName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
-                    rom = extractZip(source, directory, progress);
-                } else if (isSuperImage(displayName) && !displayName.toLowerCase(Locale.ROOT).endsWith(".gz")
-                        && !sparseFile(source)) {
-                    rom = extractSuper(source, directory, new ArrayList<>());
-                } else if (!isSuperImage(displayName)) {
-                    try {
-                        ImageSource image = ImageSource.inspect(displayName, descriptor.getStatSize(), () -> new FileInputStream(source));
-                        List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
-                        parts.add(new MultiSystemBackend.PartitionImage(singlePartition(displayName), image));
-                        rom = result(directory, parts, new ArrayList<>());
-                    } catch (ImageSource.UnknownSizeException unknown) {
-                        try (InputStream input = new FileInputStream(source)) {
-                            rom = fromStream(input, displayName, directory, descriptor.getStatSize(), progress);
-                        }
-                    }
-                } else {
-                    try {
-                        ImageSource image = ImageSource.inspect(displayName, descriptor.getStatSize(), () -> new FileInputStream(source));
-                        rom = streamSuper(image, directory, new ArrayList<>(), progress);
-                    } catch (ImageSource.UnknownSizeException unknown) {
-                        try (InputStream input = new FileInputStream(source)) {
-                            rom = fromStream(input, displayName, directory, descriptor.getStatSize(), progress);
-                        }
-                    }
-                }
-                return rom.keep(descriptor);
+                // AutoCloseInputStream owns the granted descriptor. Positional channel reads preserve
+                // independent cursors without reopening /proc/self/fd (blocked for SAF/FUSE handles).
+                source = new SeekableImage(new ParcelFileDescriptor.AutoCloseInputStream(descriptor));
+                return fromSeekable(source, displayName, directory, progress);
             } catch (Exception failure) {
-                descriptor.close();
+                try { if (source != null) source.close(); else descriptor.close(); }
+                catch (IOException close) { failure.addSuppressed(close); }
                 throw failure;
             }
         }
@@ -166,11 +143,34 @@ final class RomImageImporter {
         return -1;
     }
 
-    private static boolean sparseFile(File file) throws IOException {
-        try (InputStream input = new FileInputStream(file)) {
-            byte[] header = new byte[4];
-            return input.read(header) == 4 && SuperImage.isSparse(header);
+    /** Takes ownership of source only when preparation succeeds. */
+    static PreparedRom fromSeekable(SeekableImage source, String displayName, File directory, Progress progress) throws Exception {
+        prepareDirectory(directory);
+        if (displayName.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            return extractZip(source, directory, progress);
         }
+        byte[] header = new byte[4];
+        source.readFully(0, header);
+        if (isSuperImage(displayName) && !displayName.toLowerCase(Locale.ROOT).endsWith(".gz")
+                && !SuperImage.isSparse(header)) {
+            return extractSuper(source, directory, new ArrayList<>(), null).keep(source);
+        }
+        PreparedRom rom;
+        try {
+            ImageSource image = ImageSource.inspect(displayName, source.sizeBytes, source::openStream);
+            if (isSuperImage(displayName)) {
+                rom = streamSuper(image, directory, new ArrayList<>(), progress);
+            } else {
+                List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
+                parts.add(new MultiSystemBackend.PartitionImage(singlePartition(displayName), image));
+                rom = result(directory, parts, new ArrayList<>());
+            }
+        } catch (ImageSource.UnknownSizeException unknown) {
+            try (InputStream input = source.openStream()) {
+                rom = fromStream(input, displayName, directory, source.sizeBytes, progress);
+            }
+        }
+        return rom.keep(source);
     }
 
     static PreparedRom fromStream(InputStream input, String filename, File directory) throws Exception {
@@ -218,19 +218,25 @@ final class RomImageImporter {
     }
 
     static PreparedRom extractZip(File archive, File directory, Progress progress) throws Exception {
+        SeekableImage source = SeekableImage.open(archive);
+        try { return extractZip(source, directory, progress); }
+        catch (Exception failure) { source.close(); throw failure; }
+    }
+
+    private static PreparedRom extractZip(SeekableImage source, File directory, Progress progress) throws Exception {
         prepareDirectory(directory);
         report(progress, "正在读取 ZIP 分区目录…", 0, -1);
         List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
         List<String> ignored = new ArrayList<>();
         Set<String> seen = new HashSet<>();
-        ArrayList<ZipEntry> entries = new ArrayList<>();
-        ZipEntry superEntry = null;
-        ZipFile zip = new ZipFile(archive);
+        ArrayList<ZipArchiveEntry> entries = new ArrayList<>();
+        ZipArchiveEntry superEntry = null;
+        ZipFile zip = ZipFile.builder().setSeekableByteChannel(source.archiveChannel()).get();
         try {
-            Enumeration<? extends ZipEntry> enumeration = zip.entries();
+            Enumeration<ZipArchiveEntry> enumeration = zip.getEntries();
             int count = 0;
             while (enumeration.hasMoreElements()) {
-                ZipEntry entry = enumeration.nextElement();
+                ZipArchiveEntry entry = enumeration.nextElement();
                 if (++count > 10000) throw new IOException("ZIP 条目过多。");
                 if (entry.isDirectory()) continue;
                 String name = entry.getName().replace('\\', '/');
@@ -252,23 +258,25 @@ final class RomImageImporter {
             }
             if (superEntry != null) {
                 if (!entries.isEmpty()) throw new IOException("ZIP 同时包含 super 和独立分区；请只保留一种镜像来源。");
-                ZipEntry entry = superEntry;
-                ImageSource.Opener opener = () -> ImageSource.checkedZip(zip.getInputStream(entry), entry.getSize(), entry.getCrc());
+                ZipArchiveEntry entry = superEntry;
+                if (!zip.canReadEntryData(entry)) throw new IOException("ZIP 镜像使用了不支持的压缩或加密格式。");
+                ImageSource.Opener opener = () -> ZipImageStreams.open(zip, entry);
                 try {
                     ImageSource image = ImageSource.inspect(entry.getName(), entry.getSize(), opener);
-                    return streamSuper(image, directory, ignored, progress).keep(zip);
+                    return streamSuper(image, directory, ignored, progress).keep(source).keep(zip);
                 } catch (ImageSource.UnknownSizeException unknown) {
-                    File source = new File(directory, "super-raw.img");
+                    File staged = new File(directory, "super-raw.img");
                     try (InputStream input = opener.open()) {
-                        saveNormalized(input, entry.getName(), source, directory, entry.getSize(), progress);
+                        saveNormalized(input, entry.getName(), staged, directory, entry.getSize(), progress);
                     }
-                    return extractSuper(source, directory, ignored).keep(zip);
+                    return extractSuper(staged, directory, ignored).keep(source).keep(zip);
                 }
             }
-            for (ZipEntry entry : entries) {
+            for (ZipArchiveEntry entry : entries) {
+                if (!zip.canReadEntryData(entry)) throw new IOException("ZIP 镜像使用了不支持的压缩或加密格式。");
                 String name = entry.getName().replace('\\', '/');
                 String partition = MultiSystemBackend.partitionFromFilename(name.substring(name.lastIndexOf('/') + 1));
-                ImageSource.Opener opener = () -> ImageSource.checkedZip(zip.getInputStream(entry), entry.getSize(), entry.getCrc());
+                ImageSource.Opener opener = () -> ZipImageStreams.open(zip, entry);
                 try {
                     parts.add(new MultiSystemBackend.PartitionImage(partition, ImageSource.inspect(name, entry.getSize(), opener)));
                 } catch (ImageSource.UnknownSizeException unknown) {
@@ -279,7 +287,7 @@ final class RomImageImporter {
                     parts.add(new MultiSystemBackend.PartitionImage(partition, output));
                 }
             }
-            return result(directory, parts, ignored).keep(zip);
+            return result(directory, parts, ignored).keep(source).keep(zip);
         } catch (Exception failure) {
             zip.close();
             throw failure;
@@ -336,6 +344,13 @@ final class RomImageImporter {
 
     private static PreparedRom extractSuper(File source, File directory, List<String> ignored,
                                             StreamingImageCache cache) throws Exception {
+        SeekableImage handle = SeekableImage.open(source);
+        try { return extractSuper(handle, directory, ignored, cache).keep(handle); }
+        catch (Exception failure) { handle.close(); throw failure; }
+    }
+
+    private static PreparedRom extractSuper(SeekableImage source, File directory, List<String> ignored,
+                                            StreamingImageCache cache) throws Exception {
         SuperImage.Info info = SuperImage.parse(source, cache);
         if (!info.error.isEmpty()) throw new IOException("解析 super.img 失败：" + info.error);
         List<MultiSystemBackend.PartitionImage> parts = new ArrayList<>();
@@ -387,7 +402,12 @@ final class RomImageImporter {
             });
             if (buffered.read() != -1) throw new IOException("sparse 镜像包含多余数据。");
         }
-        if (output.length() == 0 || output.length() % 512L != 0) throw new IOException("分区镜像长度不符合 512 字节对齐。");
+        long imageBytes = output.length();
+        if (imageBytes == 0) throw new IOException("镜像 " + filename + " 展开后为空。");
+        if (imageBytes % 512L != 0) {
+            throw new IOException("镜像 " + filename + " 展开后长度为 " + imageBytes
+                    + " 字节，未按 512 字节对齐；请确认文件完整且格式受支持。");
+        }
         report(progress, stage, output.length(), output.length());
     }
 

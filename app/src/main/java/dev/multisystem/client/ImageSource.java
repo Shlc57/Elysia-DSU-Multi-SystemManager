@@ -94,8 +94,10 @@ final class ImageSource {
                 size = sourceBytes;
             }
         }
-        if (size <= 0 || size > MAX_BYTES || size % 512 != 0) {
-            throw new IOException("分区镜像长度需为 512 字节对齐，且不超过 100 GiB。");
+        if (size <= 0) throw new IOException("镜像 " + name + " 的长度无效：" + size + " 字节。");
+        if (size > MAX_BYTES) throw new IOException("镜像 " + name + " 的长度为 " + size + " 字节，超过 100 GiB 上限。");
+        if (size % 512 != 0) {
+            throw new IOException("镜像 " + name + " 的长度为 " + size + " 字节，未按 512 字节对齐；请确认文件完整且未被错误压缩或改名。");
         }
         return new ImageSource(size, decoded);
     }

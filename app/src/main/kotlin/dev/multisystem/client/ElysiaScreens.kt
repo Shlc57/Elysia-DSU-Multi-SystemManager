@@ -1,6 +1,5 @@
 package dev.multisystem.client
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,19 +16,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.flow.first
 
-// 页面内容只依赖设计系统契约。
+// 页面内容只依赖设计系统契约，两种风格共用同一份信息结构。
 
 private val paletteStyles = listOf("TonalSpot", "Neutral", "Vibrant", "Expressive",
     "Rainbow", "FruitSalad", "Monochrome", "Fidelity")
@@ -71,18 +73,8 @@ internal fun HomeScreen(model: ManagerViewModel, onImport: () -> Unit) {
         if (model.installMessage.isNotEmpty()) {
             ElysiaCard {
                 ElysiaText(model.installMessage, 14)
-                if (model.installPartitionProgress >= 0) {
-                    ElysiaText("当前分区 ${model.installPartitionProgress}%", 12, muted = true)
-                    ElysiaProgress(model.installPartitionProgress / 100f)
-                }
-                if (model.installProgress >= 0) {
-                    ElysiaText("${model.installProgressLabel} ${model.installProgress}%", 12, muted = true)
-                    ElysiaProgress(model.installProgress / 100f)
-                } else if (model.serviceBusy) {
-                    ElysiaProgress(-1f)
-                }
-                if (model.installProgressDetail.isNotEmpty()) ElysiaText(model.installProgressDetail, 12, muted = true)
-                if (model.installTimingDetail.isNotEmpty()) ElysiaText(model.installTimingDetail, 12, muted = true)
+                Spacer(Modifier.height(12.dp))
+                ElysiaProgress(model.installProgress / 100f)
             }
         }
         ElysiaHeading("已安装系统", "${status?.slots?.size ?: 0} 个槽位")
@@ -152,7 +144,6 @@ private fun SlotContent(slot: SystemSlot, status: MultiSystemBackend.Snapshot, m
     ElysiaText(slot.name, 18, bold = true)
     Spacer(Modifier.height(2.dp))
     ElysiaText("DSU · ${slot.sizeLabel()}", 12, muted = true)
-    ElysiaText("构建时间：${slot.buildTimeLabel()}", 12, muted = true)
     if (slot.partitions.isNotEmpty()) ElysiaText("分区：${slot.partitions}", 12, muted = true)
     val state = when {
         slot.state == "INSTALL_INCOMPLETE" -> "安装未完成"
@@ -172,9 +163,6 @@ private fun SlotContent(slot: SystemSlot, status: MultiSystemBackend.Snapshot, m
         ElysiaButton(if (status.runningDsu) "切换到此系统并重启" else "启动此系统并重启",
             { model.confirmSwitch(slot) }, enabled = model.canSwitch(slot), fill = true)
         if (!status.runningDsu) {
-            Spacer(Modifier.height(8.dp))
-            ElysiaButton("重命名", { model.confirmRename(slot) },
-                enabled = !model.busy, primary = false, fill = true)
             Spacer(Modifier.height(8.dp))
             ElysiaButton("删除该槽位", { model.confirmDelete(slot) },
                 enabled = !model.busy, primary = false, fill = true)
@@ -215,6 +203,10 @@ internal fun SettingsScreen(model: ManagerViewModel, onTheme: () -> Unit, onAbou
                 ElysiaNavRow("关于 Elysia", "版本 ${BuildConfig.VERSION_NAME}", onAbout,
                     ElysiaIcons.Info, shape)
             }
+            item { shape ->
+                ElysiaNavRow("安全策略", "镜像写入与槽位保护", model::showSafety,
+                    ElysiaIcons.Log, shape)
+            }
         }
         if (model.error.isNotBlank()) ElysiaNote(model.error, error = true)
     }
@@ -250,7 +242,7 @@ internal fun ThemeScreen(model: ManagerViewModel) {
 }
 
 @Composable
-internal fun ImportScreen(model: ManagerViewModel, onFiles: () -> Unit) {
+internal fun ImportScreen(model: ManagerViewModel, onFiles: () -> Unit, onFolder: () -> Unit) {
     ElysiaContent {
         ElysiaCard {
             ElysiaField(model.slotInput, "DSU 槽位命名", model::setSlot)
@@ -258,14 +250,16 @@ internal fun ImportScreen(model: ManagerViewModel, onFiles: () -> Unit) {
             if (model.slotError.isNotEmpty()) {
                 ElysiaNote(model.slotError, error = true)
             } else {
-                ElysiaText("支持中文、字母、数字和下划线，最多 48 个字符", 12, muted = true)
+                ElysiaText("仅允许英文字母、数字和下划线，最多 48 位", 12, muted = true)
             }
             Spacer(Modifier.height(16.dp))
             ElysiaField(model.userdataInput, "DSU 用户空间（GiB）", model::setUserdata, number = true)
         }
         ElysiaButton("选择镜像或 ZIP", onFiles,
             enabled = !model.busy && model.snapshot?.runningDsu != true, fill = true)
-        ElysiaNote("支持 system.img、分区 ZIP 和 super.img（含 sparse、.gz）。不支持 payload.bin、boot/vbmeta 或整包 OTA。")
+        ElysiaButton("选择 ROM 文件夹", onFolder,
+            enabled = !model.busy && model.snapshot?.runningDsu != true, primary = false, fill = true)
+        ElysiaNote("支持 system.img、分区 ZIP 或文件夹、super.img（含 sparse、.gz）。不支持 payload.bin、boot/vbmeta 或整包 OTA。")
         if (model.error.isNotBlank()) ElysiaNote(model.error, error = true)
     }
 }
@@ -284,29 +278,55 @@ internal fun AboutScreen(onOpenUrl: (String) -> Unit, onJoinGroup: () -> Unit, o
         }
         ElysiaSection {
             item { shape ->
-                ElysiaNavRow("在 GitHub 查看源码", "",
+                ElysiaNavRow("在 GitHub 查看源码", "Shlc57/Elysia-DSU-Multi-SystemManager",
                     { onOpenUrl("https://github.com/Shlc57/Elysia-DSU-Multi-SystemManager") },
                     ElysiaIcons.Source, shape)
             }
             item { shape ->
-                ElysiaNavRow("加入 QQ 群", "", onJoinGroup, ElysiaIcons.Log, shape)
+                ElysiaNavRow("加入 QQ 群", "群号 811309060", onJoinGroup, ElysiaIcons.Log, shape)
             }
             item { shape ->
                 ElysiaNavRow("开源项目", "依赖与源码参考", onSources, ElysiaIcons.Source, shape)
-            }
-            item { shape ->
-                ElysiaNavRow("DSU-Permissive v0.7.0", "源码与说明",
-                    { onOpenUrl(CompatibilityTool.SOURCE) }, ElysiaIcons.Source, shape)
             }
         }
     }
 }
 
 @Composable
-internal fun CompatibilityScreen(model: ManagerViewModel, onFlash: () -> Unit) {
+internal fun CompatibilityScreen(model: ManagerViewModel, onOpenUrl: (String) -> Unit, onGuide: () -> Unit) {
+    LaunchedEffect(Unit) {
+        snapshotFlow { model.busy }.first { !it }
+        model.inspectCompatibility()
+    }
+    val plan = model.compatibilityPlan
     val options = model.compatibilityOptions
     ElysiaContent {
         StatusCard(model)
+        ElysiaCard(CardTone.Warning) {
+            ElysiaText("DSU 启动兼容辅助", 16, bold = true)
+            Spacer(Modifier.height(6.dp))
+            ElysiaText("脚本修补宿主 boot/init_boot，使 DSU 启动时加载模块。它不会改变 Bootloader 的真实锁定状态；不同设备仍需匹配 KMI、模块签名和启动链。", 13)
+        }
+        ElysiaCard {
+            ElysiaText("环境检查", 16, bold = true)
+            Spacer(Modifier.height(8.dp))
+            ElysiaInfoRow("内核", plan?.kernel ?: "待检测")
+            Spacer(Modifier.height(10.dp))
+            ElysiaInfoRow("KMI 世代", plan?.target?.ifEmpty { "不支持或无法确认" } ?: "待检测")
+            Spacer(Modifier.height(10.dp))
+            ElysiaInfoRow("引导分区", plan?.partition?.ifEmpty { "未识别" } ?: "待检测")
+            Spacer(Modifier.height(8.dp))
+            ElysiaText("外部启动链与模块签名不能由上述信息自动确认。", 12, muted = true)
+            Spacer(Modifier.height(12.dp))
+            ElysiaButton("重新检查环境", model::inspectCompatibility, enabled = !model.busy,
+                primary = false, fill = true)
+        }
+        ElysiaSection {
+            item { shape ->
+                ElysiaNavRow("新手使用教程", "从检查环境到备份、生成补丁与刷入", onGuide,
+                    ElysiaIcons.Guide, shape)
+            }
+        }
         ElysiaSection(title = "启动期辅助") {
             item { shape ->
                 ElysiaToggleRow("SELinux 启动期辅助", "仅用于 DSU 启动期，不持续拦截 setenforce",
@@ -324,70 +344,58 @@ internal fun CompatibilityScreen(model: ManagerViewModel, onFlash: () -> Unit) {
                     { model.updateCompatibilityOptions(options.copy(verity = it)) }, shape)
             }
         }
-        ElysiaButton(if (model.busy) "正在准备…" else "备份、生成并刷入引导分区", onFlash,
-            enabled = !model.busy, fill = true)
+        ElysiaNote("已内置 DSU-Permissive v0.7.0 · ${
+            if (model.busy) "校验中" else if (model.verifiedBundle) "SHA-256 校验通过" else "不可用"
+        }")
+        ElysiaButton("仅备份并生成补丁", { model.confirmCompatibilityPreparation(false) },
+            enabled = !model.busy && model.verifiedBundle && plan?.canPrepare == true, fill = true)
+        ElysiaButton("备份、生成并刷入引导分区…", { model.confirmCompatibilityPreparation(true) },
+            enabled = !model.busy && model.verifiedBundle && plan?.canPrepare == true,
+            primary = false, fill = true)
+        if (model.compatibilityMessage.isNotEmpty()) {
+            ElysiaCard {
+                SelectionContainer { ElysiaText(model.compatibilityMessage, 12) }
+            }
+        }
+        ElysiaSection {
+            item { shape ->
+                ElysiaNavRow("DSU-Permissive 源码与说明", "上游项目与最新提交",
+                    { onOpenUrl(CompatibilityTool.SOURCE) }, ElysiaIcons.Source, shape)
+            }
+        }
     }
 }
 
 @Composable
-internal fun CompatibilityFlashScreen(model: ManagerViewModel, onComplete: () -> Unit) {
-    val options = model.compatibilityOptions
-    val progress = model.compatibilityFlashProgress
-    val result = model.compatibilityFlashResult
-    BackHandler(enabled = model.busy && result == null) { }
+internal fun GuideScreen(onOpenUrl: (String) -> Unit) {
     ElysiaContent {
         ElysiaCard(CardTone.Warning) {
-            ElysiaText("危险操作：写入 boot/init_boot", 17, bold = true)
+            ElysiaText("先看这段：它不是真回锁", 16, bold = true)
             Spacer(Modifier.height(6.dp))
-            ElysiaText("将先完整备份目标分区，再生成并校验补丁，随后写入并回读校验。刷写失败或校验未通过时请勿重启。管理器不会自动重启。", 13)
+            ElysiaText("此模式不会解锁或重新锁定 Bootloader。只有设备启动链本来就允许启动对应的修改后 boot/init_boot，并满足上游要求时，脚本才可能帮助 DSU 启动。它不能替代解锁、签名或设备专属适配。", 13)
+        }
+        listOf(
+            Triple("1", "确认设备条件", "先授予本管理器 Root。上游当前目标是 arm64 GKI，且待修补的宿主引导镜像已由外部启动链允许启动、已按上游要求由 KernelSU LKM 处理；Android 12 通常是 boot.img，Android 13 及以上通常是 init_boot.img。请在主系统操作，不要在 DSU 已运行时修补。出现“不支持 / 未识别 / 正在运行 DSU”就先停止，不要尝试刷入。"),
+            Triple("2", "先准备好恢复办法", "确认你有原始 boot/init_boot 的完整备份，并知道如何通过自己熟悉的 Recovery 或 fastboot 恢复。刷错引导分区可能导致无法启动；不要只依赖本应用里的备份，也不要在没有恢复途径时继续。"),
+            Triple("3", "回到环境检查", "返回上一页点“重新检查环境”。看清内核、KMI 世代和引导分区名称；确认当前不是 DSU、目标分区确实属于本机。若提示 avb_enforce，或你不确定这些信息，取消操作并先查设备/上游说明。"),
+            Triple("4", "保持保守选项", "SELinux 启动期辅助和 AVB 启动期辅助默认开启；dm-verity 表辅助默认关闭，普通情况下先保持关闭。不要为了“兼容更多机型”而随意开关；修改选项后需要重新生成并刷入对应补丁。"),
+            Triple("5", "先只生成，不写分区", "点“仅备份并生成补丁”。这一步会读取目标引导分区、制作完整备份、生成并验证补丁镜像，但不会写回分区。等操作结果显示成功后，保存结果里给出的备份路径和补丁路径；若失败就停在这里。"),
+            Triple("6", "确认后才刷入", "只有在确认设备、槽位、分区名和恢复方法都正确后，才点“备份、生成并刷入引导分区…”。弹窗会再次显示目标分区和风险；逐项核对，不确定就点取消。确认后脚本会再次备份、生成补丁、刷入并回读校验。"),
+            Triple("7", "根据结果处理", "只有看到“刷入并回读校验成功”才算刷写校验通过。管理器不会自动重启；请先保存备份路径和恢复命令，再按设备自己的 DSU 流程决定下一步。若刷写/回读报错或提示“请勿重启”，不要重启，保留备份并先恢复或寻求设备维护帮助。"),
+        ).forEach { (number, title, description) ->
+            ElysiaCard {
+                ElysiaText("第 $number 步 · $title", 15, bold = true, color = LocalAccent.current)
+                Spacer(Modifier.height(6.dp))
+                ElysiaText(description, 13)
+            }
         }
         ElysiaCard {
-            ElysiaText("本次设置", 17, bold = true)
-            ElysiaText("SELinux ${if (options.selinux) "开" else "关"} · AVB ${if (options.avb) "开" else "关"} · dm-verity ${if (options.verity) "开" else "关"}", 12, muted = true)
-        }
-        progress?.let { current ->
-            ElysiaCard {
-                val phase = current.phase
-                ElysiaText(if (result == null) phase.title + "…" else if (result.succeeded)
-                    "刷入和回读校验完成" else "操作未完成", 17, bold = true)
-                if (model.busy) {
-                    ElysiaProgress(-1f)
-                    ElysiaText("等待脚本报告下一阶段；请勿退出或重启。", 12, muted = true)
-                }
-                CompatibilityFlashPhase.entries.forEachIndexed { index, step ->
-                    val marker = when {
-                        index < phase.ordinal || result?.succeeded == true -> "✓"
-                        index == phase.ordinal && result == null -> "●"
-                        index == phase.ordinal -> "!"
-                        else -> "○"
-                    }
-                    ElysiaText("$marker  ${step.title}", 13,
-                        color = if (index <= phase.ordinal) LocalAccent.current else LocalMuted.current)
-                }
-                current.backupPath?.let { path ->
-                    ElysiaText("原始备份文件", 12, bold = true)
-                    SelectionContainer { ElysiaText(path, 12) }
-                } ?: current.backupDirectory?.let { ElysiaText("备份目录：$it", 11, muted = true) }
-            }
-        }
-        if (progress == null && result == null) {
-            ElysiaCard {
-                ElysiaText("等待操作", 16, bold = true)
-                ElysiaText("尚无执行输出。", 13)
-            }
-            ElysiaButton("返回首页", onComplete, enabled = !model.busy, primary = false, fill = true)
-        }
-        result?.let { done ->
-            ElysiaCard(if (done.succeeded) CardTone.Positive else CardTone.Warning) {
-                ElysiaText(if (done.succeeded) "执行完毕" else "执行未成功", 17, bold = true)
-                if (done.succeeded) {
-                    ElysiaText("请保存下面的原始备份地址。管理器没有重启设备。", 13)
-                    done.progress.backupPath?.let { path -> SelectionContainer { ElysiaText(path, 12, bold = true) } }
-                } else ElysiaText("请勿重启。原始备份目录：${done.progress.backupDirectory ?: "请查看脚本输出"}", 13)
-                SelectionContainer { ElysiaText(done.detail, 11, muted = true) }
-            }
-            ElysiaButton(if (done.succeeded) "完成，返回首页" else "返回首页", onComplete,
-                enabled = !model.busy, fill = true)
+            ElysiaText("当前内置版本", 16, bold = true)
+            Spacer(Modifier.height(6.dp))
+            ElysiaText("DSU-Permissive 0.7.0，与上游最新稳定 Release 的脚本资产 SHA-256 一致。上游支持范围和设备前提可能变化；本管理器不会自动更新脚本。", 13)
+            Spacer(Modifier.height(12.dp))
+            ElysiaButton("打开上游项目与最新说明", { onOpenUrl(CompatibilityTool.SOURCE) },
+                primary = false, fill = true)
         }
     }
 }
