@@ -1,17 +1,29 @@
 package dev.multisystem.client
 
 import androidx.compose.ui.unit.LayoutDirection
-import top.yukonga.miuix.kmp.nav.transition.navGraphicsTransition
-import kotlin.math.roundToInt
+import kotlin.math.pow
 
-// Glass pages need the real page below them, at its original position and opacity, even at rest.
-// Only the foreground follows push/pop and predictive-back progress; there is no covered-page parallax or dim.
-internal val GlassPageTransition = navGraphicsTransition(opaqueDepth = 2f, scrim = { 0f }) { scope ->
-    translationX = glassPageTranslationX(scope.relativeDepth, scope.layoutSize.width, scope.layoutDirection)
-}
+internal data class StackPageTransform(
+    val scale: Float,
+    val translationX: Float,
+    val radiusPx: Float,
+    val blurPx: Float,
+)
 
-internal fun glassPageTranslationX(depth: Float, width: Int, direction: LayoutDirection): Float {
-    if (depth >= 0f) return 0f
+/** Geometry shared by the renderer and transition regression tests. */
+internal fun stackPageTransform(progress: Float, entering: Boolean, width: Float, density: Float,
+                                direction: LayoutDirection): StackPageTransform {
+    val p = progress.coerceIn(0f, 1f)
     val sign = if (direction == LayoutDirection.Rtl) -1f else 1f
-    return (sign * (-depth).coerceIn(0f, 1f) * width).roundToInt().toFloat()
+    return if (entering) StackPageTransform(
+        scale = 0.5f + 0.5f * p,
+        translationX = sign * (1f - p) * width,
+        radiusPx = 28f * (1f - p.pow(8f)) * density,
+        blurPx = 0f,
+    ) else StackPageTransform(
+        scale = 0.74f + 0.26f * p,
+        translationX = -sign * (1f - p) * width * 0.06f,
+        radiusPx = 0f,
+        blurPx = 24f * (1f - p).pow(2f) * density,
+    )
 }

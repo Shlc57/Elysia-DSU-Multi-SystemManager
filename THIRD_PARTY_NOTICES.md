@@ -2,12 +2,10 @@
 
 ## Compose UI dependencies
 
-- Miuix 0.9.4 (`miuix-ui-android`, `miuix-preference-android`, `miuix-nav-android` and their dependencies): Apache-2.0, copyright compose-miuix-ui contributors. https://github.com/compose-miuix-ui/miuix
-- Capsule 2.1.3: Apache-2.0, copyright Kyant. https://github.com/Kyant0/Capsule
-- AndroidLiquidGlass Backdrop 1.0.6: Apache-2.0, copyright Kyant. https://github.com/Kyant0/AndroidLiquidGlass
+- COUI-Kit 0.0.1-alpha24 (`io.github.itoseo:coui`): MPL-2.0. https://github.com/ItosEO/COUI-Kit
 - AndroidX Jetpack Compose / Material 3 / Activity / Lifecycle: Apache-2.0, Android Open Source Project. https://developer.android.com/jetpack/androidx
 - Kotlin and kotlinx.serialization: Apache-2.0, JetBrains and contributors. https://github.com/JetBrains/kotlin
-- MaterialKolor / Material Color Utilities (theme palette generation): Apache-2.0. https://github.com/jordond/MaterialKolor and https://github.com/material-foundation/material-color-utilities
+- MaterialKolor 6 / Material Color Utilities (theme palette generation): Apache-2.0. https://github.com/jordond/MaterialKolor and https://github.com/material-foundation/material-color-utilities
 
 These libraries are used as Gradle dependencies. KernelSU manager source is not copied into this app.
 Apache-2.0 license: https://www.apache.org/licenses/LICENSE-2.0

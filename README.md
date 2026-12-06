@@ -11,9 +11,9 @@
 - 以新槽方式按固定顺序写入多个动态分区；设置 userdata 大小。拒绝覆盖同名槽，按 Root 临时副本 + DSU 分区 + userdata + 余量保守检查剩余 `/data` 空间和镜像传输长度。
 - `gsi_tool enable -d <slot> -s` 单次启动，并提供禁用 DSU 后重启回主系统。
 - 删除非运行槽位；正在运行 DSU 时禁止安装和删除，直切要求目标槽元数据核验并确认单次启动。
-- Kotlin / Jetpack Compose 界面，固定使用 Miuix 组件风格；支持主题色、深色 / AMOLED、导航转场和操作日志。
+- Kotlin / Jetpack Compose / Material 3 界面，COUI 顶栏与悬浮底栏、堆栈场景转场；支持八种调色板、深色 / AMOLED 和操作日志。最低支持 Android 12（API 31）。
 - 伪回锁兼容模式：内置并校验与上游最新稳定 Release 一致的 DSU-Permissive v0.7.0。点击主页明确标注的刷入按钮后立即执行，二级页面显示备份、修补、刷入/回读阶段及原始备份路径；环境检查不通过时阻止执行并显示原因。管理器不自动重启。模式切换不改变 Bootloader 的真实锁定状态。详见 [`docs/compatibility-mode.md`](docs/compatibility-mode.md)。
-- AndroidLiquidGlass Backdrop 为顶部栏和底部导航提供动态毛玻璃 / 折射；主题设置支持自定义模糊、折射和透明度。卡片增加立体投影，底部导航选中态为圆形。
+- 分段卡片、系统强调色配色和 Material Icons；二级页面使用缩放、位移与模糊堆栈转场。
 
 ## 当前不包含
 
@@ -38,7 +38,7 @@
 - JDK 21（包含 javac）
 - Gradle 9.7.1（Wrapper）
 - Android Gradle Plugin 9.4.1、Kotlin / Compose compiler 2.4.20
-- Android SDK Platform 37.0、Build Tools 37.0.0
+- Android SDK Platform 37.2、Build Tools 37.0.0
 
 ```bash
 ./gradlew assembleDebug

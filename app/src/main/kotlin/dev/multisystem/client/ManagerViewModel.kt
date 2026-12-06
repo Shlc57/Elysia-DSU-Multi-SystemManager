@@ -27,12 +27,9 @@ import java.util.Locale
 
 internal enum class ManagerMode(val title: String) { Standard("默认模式"), Compatibility("伪回锁模式") }
 
-/** How surfaces are painted. */
+/** 界面风格。目前只保留 Material 3 组件栈。 */
 internal enum class UiStyle(val title: String) {
-    Liquid("液态玻璃"),
-    Frosted("磨砂玻璃"),
-    Material("Material"),
-    Miuix("Miuix")
+    Material3("Material 3"),
 }
 internal data class Confirmation(val title: String, val message: String, val action: String, val slot: String = "")
 
@@ -61,15 +58,15 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
     /** User-chosen backdrop image. Null means the solid surface. */
     var backgroundUri by mutableStateOf(prefs.getString("background_uri", null))
         private set
-    var uiStyle by mutableStateOf(UiStyle.entries.firstOrNull {
-        it.name.equals(prefs.getString("ui_style", null), ignoreCase = true)
-    } ?: UiStyle.Liquid)
+    var uiStyle by mutableStateOf(UiStyle.Material3)
         private set
     var glassBlur by mutableStateOf(prefs.getInt("glass_blur", 88).coerceIn(0, 100))
         private set
     var glassRefraction by mutableStateOf(prefs.getInt("glass_refraction", 84).coerceIn(0, 100))
         private set
     var glassTransparency by mutableStateOf(prefs.getInt("glass_transparency", 82).coerceIn(0, 100))
+        private set
+    var paletteStyle by mutableStateOf(prefs.getString("palette_style", "Expressive") ?: "Expressive")
         private set
     var snapshot by mutableStateOf<MultiSystemBackend.Snapshot?>(null)
         private set
@@ -124,6 +121,7 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
     val canAdd get() = !busy && pendingUris.isEmpty() && snapshot != null && snapshot?.runningDsu != true
     val canInstall get() = !busy && pendingUris.isNotEmpty() && pendingSlot.isNotEmpty()
             && snapshot?.ready() == true && snapshot?.runningDsu == false
+    val deviceLabel get() = backend.deviceLabel()
     val currentSlot get() = snapshot?.let {
         if (it.runningDsu) it.runningSlot.ifEmpty { "DSU（槽位未知）" } else "主系统"
     } ?: "正在检测…"
@@ -186,6 +184,11 @@ internal class ManagerViewModel(application: Application, private val saved: Sav
         }
     }
     fun setTheme(value: Int) { themeMode = value; prefs.edit().putInt("theme", value).apply() }
+    fun updatePaletteStyle(value: String) {
+        paletteStyle = value
+        prefs.edit().putString("palette_style", value).apply()
+    }
+
     fun updateAccent(value: Int) {
         accent = value or 0xff000000.toInt()
         // Picking a colour by hand opts out of Monet, otherwise the manual choice would be ignored.

@@ -25,7 +25,14 @@ def main():
     config = (ROOT / "app/build.gradle").read_text(encoding="utf-8")
     version = re.search(r'versionName\s+"([^"]+)"', config).group(1)
     version_code = int(re.search(r'versionCode\s+(\d+)', config).group(1))
-    compile_sdk = int(re.search(r'compileSdk\s+(\d+)', config).group(1))
+    compile_sdk_match = re.search(r'compileSdk\s+(\d+)', config) or re.search(
+        r'compileSdk\s*\{\s*version\s*=\s*release\((\d+)\)', config)
+    if compile_sdk_match is None:
+        parser.error("Cannot read compileSdk from app/build.gradle")
+    compile_sdk = int(compile_sdk_match.group(1))
+    minor_match = re.search(r'minorApiLevel\s*=\s*(\d+)', config)
+    compile_sdk_minor = int(minor_match.group(1)) if minor_match else 0
+    min_sdk = int(re.search(r'minSdk\s+(\d+)', config).group(1))
     env = os.environ.copy()
     env["ANDROID_HOME"] = str(sdk)
     if not env.get("JAVA_HOME") and Path("/usr/lib/jvm/java-21-openjdk-amd64/bin/javac").is_file():
@@ -62,8 +69,8 @@ def main():
     (output / "SHA256SUMS").write_text(f"{digest}  {artifact.name}\n", encoding="utf-8")
     (output / "build-info.json").write_text(json.dumps({
         "name": "Elysia 多系统工具箱", "version": version, "versionCode": version_code,
-        "minSdk": 30, "targetSdk": 35, "compileSdk": compile_sdk,
-        "ui": "Kotlin / Compose / Miuix 0.9.4 / AndroidLiquidGlass Backdrop / Capsule", "build": "Gradle",
+        "minSdk": min_sdk, "targetSdk": 35, "compileSdk": compile_sdk, "compileSdkMinor": compile_sdk_minor,
+        "ui": "Kotlin / Compose / Material 3 / COUI-Kit / MaterialKolor 6", "build": "Gradle",
         "compatibilityBundleSha256": BUNDLE_SHA256,
         "signing": "Elysia development key", "sha256": digest, "apkBytes": artifact.stat().st_size,
         "validation": "Unit tests, bundled script hash, APK signature and alignment; no device write or reboot performed"
