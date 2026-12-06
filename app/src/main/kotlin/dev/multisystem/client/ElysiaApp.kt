@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -23,7 +22,7 @@ internal sealed interface Page {
     @Serializable data object About : Page
     @Serializable data object Import : Page
     @Serializable data object Sources : Page
-    @Serializable data object CompatibilityGuide : Page
+    @Serializable data object CompatibilityFlash : Page
 }
 
 private fun pageTitle(page: Page): String = when (page) {
@@ -32,14 +31,13 @@ private fun pageTitle(page: Page): String = when (page) {
     Page.About -> "关于"
     Page.Import -> "添加镜像"
     Page.Sources -> "开源项目"
-    Page.CompatibilityGuide -> "使用说明"
+    Page.CompatibilityFlash -> "备份并刷入引导分区"
 }
 
 @Composable
 internal fun ElysiaApp(
     model: ManagerViewModel,
     onFiles: () -> Unit,
-    onFolder: () -> Unit,
     onSelectionReady: (() -> Unit) -> Unit,
     onOpenUrl: (String) -> Unit,
     onJoinGroup: () -> Unit,
@@ -62,6 +60,7 @@ internal fun ElysiaApp(
     }
 
     fun back() {
+        if (page == Page.CompatibilityFlash && model.busy) return
         if (stack.size > 1) stack = stack.dropLast(1)
     }
 
@@ -87,12 +86,16 @@ internal fun ElysiaApp(
             StackScene(stack = stack) { target ->
                 Screen {
                     when (target) {
-                        Page.Main -> MainTabs(model, tab, onOpenUrl, ::push)
+                        Page.Main -> MainTabs(model, tab, ::push)
                         Page.Theme -> ThemeScreen(model)
                         Page.About -> AboutScreen(onOpenUrl, onJoinGroup) { push(Page.Sources) }
-                        Page.Import -> ImportScreen(model, onFiles, onFolder)
+                        Page.Import -> ImportScreen(model, onFiles)
                         Page.Sources -> SourcesScreen(onOpenUrl)
-                        Page.CompatibilityGuide -> GuideScreen(onOpenUrl)
+                        Page.CompatibilityFlash -> CompatibilityFlashScreen(model) {
+                            model.resetCompatibilityFlash()
+                            stack = listOf(Page.Main)
+                            tab = 0
+                        }
                     }
                 }
             }
@@ -111,13 +114,15 @@ private fun Screen(content: @Composable () -> Unit) {
 private fun MainTabs(
     model: ManagerViewModel,
     tab: Int,
-    onOpenUrl: (String) -> Unit,
     push: (Page) -> Unit,
 ) {
     when {
         tab != 0 -> SettingsScreen(model, onTheme = { push(Page.Theme) }, onAbout = { push(Page.About) })
-        model.mode == ManagerMode.Compatibility ->
-            CompatibilityScreen(model, onOpenUrl) { push(Page.CompatibilityGuide) }
+        model.mode == ManagerMode.Compatibility -> CompatibilityScreen(model) {
+            model.resetCompatibilityFlash()
+            push(Page.CompatibilityFlash)
+            model.startCompatibilityFlash()
+        }
         else -> HomeScreen(model) { push(Page.Import) }
     }
 }
@@ -126,13 +131,13 @@ private fun MainTabs(
 private fun ConfirmationDialog(model: ManagerViewModel) {
     val request = model.confirmation
     val dismiss = { model.confirmation = null }
+    val rename = request?.action == "rename"
     val label = when (request?.action) {
         "switch" -> "切换并重启"
         "return" -> "回主系统"
         "delete" -> "删除"
+        "rename" -> "保存名称"
         "install" -> "安装"
-        "compatibility-flash" -> "确认刷入"
-        "compatibility-prepare" -> "仅生成补丁"
         "info" -> "知道了"
         else -> "确认"
     }
@@ -145,5 +150,12 @@ private fun ConfirmationDialog(model: ManagerViewModel) {
         onConfirm = { if (info) dismiss() else model.executeConfirmation() },
         onDismiss = dismiss,
         cancelLabel = if (info) "关闭" else "取消",
+        confirmEnabled = !rename || (model.renameInput.isNotBlank() && model.renameError.isEmpty()),
+        content = if (rename) {
+            {
+                ElysiaField(model.renameInput, "新系统名称", model::updateRenameInput)
+                if (model.renameError.isNotEmpty()) ElysiaNote(model.renameError, error = true)
+            }
+        } else null,
     )
 }

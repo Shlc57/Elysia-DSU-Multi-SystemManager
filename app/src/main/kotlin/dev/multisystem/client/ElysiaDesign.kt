@@ -331,9 +331,12 @@ internal fun ElysiaDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     cancelLabel: String = "取消",
+    confirmEnabled: Boolean = true,
+    content: (@Composable () -> Unit)? = null,
 ) {
     when (LocalStyle.current) {
-        UiStyle.Material3 -> Md3Dialog(visible, title, message, confirmLabel, cancelLabel, onConfirm, onDismiss)
+        UiStyle.Material3 -> Md3Dialog(visible, title, message, confirmLabel, cancelLabel, onConfirm, onDismiss,
+            confirmEnabled, content)
     }
 }
 

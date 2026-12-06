@@ -21,18 +21,11 @@ class MainActivity : ComponentActivity() {
             selectionReady()
         }
     }
-    private val folder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) {
-            persistPermission(uri)
-            model.scanFolder(uri) { selectionReady() }
-        }
-    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             ElysiaApp(model, onFiles = { if (model.validateSelection()) files.launch(arrayOf("*/*")) },
-                onFolder = { if (model.validateSelection()) folder.launch(null) },
                 onSelectionReady = { selectionReady = it }, onOpenUrl = ::openUrl, onJoinGroup = ::joinGroup)
         }
     }
@@ -40,6 +33,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         InstallationService.listen(model.serviceListener)
         model.syncInstallation()
+        if (!model.loading) model.refresh()
     }
     override fun onStop() {
         InstallationService.unlisten(model.serviceListener)
